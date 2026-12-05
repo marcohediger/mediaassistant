@@ -1,5 +1,41 @@
 # Changelog
 
+## v3.8.4 — 2026-12-05
+
+### Fix: Eine ausgelastete Datenbank macht keine Jobs mehr zu Fehlern
+
+Auf Live endeten am 2026-12-05 zwischen 12:30 und 17:00 Uhr 23 Jobs als
+Fehler (`MA-2026-72262` … `-72292`), mit „database is locked“, „locking
+protocol“ oder „Pipeline-Crash“. Eine grosse Kopie in den Eingang lastete
+dieselben Platten aus, auf denen die Datenbank liegt. Ein Schreibzugriff
+wartete länger als die zehn Minuten, die SQLite wartet, und scheiterte dann.
+Die Pipeline behandelte das als Fehler des Jobs. Bei IA-07 und IA-08 kam die
+Datei nach `error/`, ausserhalb eines Moduls blieb sie liegen und der Job
+wurde als „Pipeline-Crash“ markiert. Die Dateien liegen in `error/` bzw.
+noch im Eingang.
+
+Eine Datenbank, die keinen Schreibzugriff mehr annimmt, ist jetzt ein Problem
+der Infrastruktur wie ein fehlender Dienst. Die Pipeline hält an, das
+Dashboard nennt „Datenbank“ als Grund. Der Job geht zurück in die
+Warteschlange, kein Fehler, nichts nach `error/`. Der Health-Watcher prüft
+alle 30 Sekunden mit einem eigenen kleinen Schreibzugriff, ob die Datenbank
+wieder schreibt (höchstens 5 Sekunden), und setzt dann fort. Weil während der
+Pause keine neuen Jobs starten, entlastet das auch die Platten. Das gilt im
+Modul (alle Module, auch beim Neu ausführen) und für einen Absturz ausserhalb
+eines Moduls.
+
+Für Live: Die 23 Jobs nach dem Update erneut versuchen, am besten, wenn die
+Kopie fertig ist. Der Neustart durch das Update gleicht vorher offene
+Dateioperationen ab.
+
+Reproducer E2E US-37 gegen die echte Datenbank: Die Schreibsperre wird
+während IA-08 von einer zweiten Verbindung gehalten, die Wartezeit ist nur im
+Testprozess auf 2 Sekunden verkürzt. Gleich wie auf Live: SQLite meldet
+„database is locked“. Vor dem Fix rot: Job „error“, Datei in `error/`,
+„Pipeline-Crash“. Danach grün: Job wartet, Lauf unvollendet geschlossen,
+danach fertig. Dazu kommen die Prüfung der Datenbank sowie Auto-Pause und
+Fortsetzen durch den Health-Watcher.
+
 ## v3.8.3 — 2026-12-05
 
 ### UI: Eine Duplikat-Gruppe ganz löschen

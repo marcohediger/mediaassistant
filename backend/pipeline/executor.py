@@ -28,12 +28,13 @@ it (IA-05 and everything after); on a stop of the main path (duplicate,
 critical failure, park) it is cancelled and awaited, never left behind.
 
 A service the next module needs is down (auto-pause ``ai_unreachable`` /
-``geo_unreachable`` / ``immich_unreachable``; ``storage_unreachable`` stops
-every module): the job parks — back to ``queued``, finished runs stay, it
-goes on after the pause. A module that fails while its service is missing
-or a drive of the job is not usable is no fault of the job (services.py,
-storage.py): the pipeline pauses, the module's run is closed unfinished and
-the job parks like the others — no error, no warning, nothing moved to error/.
+``geo_unreachable`` / ``immich_unreachable``; ``storage_unreachable`` and
+``database_busy`` stop every module): the job parks — back to ``queued``,
+finished runs stay, it goes on after the pause. A module that fails while
+its service is missing, a drive of the job is not usable or the database
+takes no write in time is no fault of the job (services.py, storage.py):
+the pipeline pauses, the module's run is closed unfinished and the job
+parks like the others — no error, no warning, nothing moved to error/.
 """
 import asyncio
 import contextlib
@@ -191,6 +192,16 @@ async def _service_down(ctx: Ctx, code: str, error: str, exc: BaseException | No
         return services.STORAGE  # fileops refused before touching anything and paused
     where = f"{ctx.job.debug_key} bei {code}"
     tb = traceback.format_exc() if exc is not None else ""
+    if services.db_busy(exc):
+        # The session's transaction is gone with the failed write; what the
+        # module had not committed is dropped with its run. The rollback
+        # expires the job object: read it again (reads still work).
+        with contextlib.suppress(Exception):
+            await ctx.session.rollback()
+            await ctx.session.refresh(ctx.job)
+        await services.pause(services.DATABASE, services.db_detail(exc, await services.ui_texts()),
+                             where=where, error=error, tb=tb)
+        return services.DATABASE
     resource = registry.SPECS[code].resource_for(ctx.job, ctx.snap)
     down = await services.down(resource, exc)
     if down is not None:

@@ -32,6 +32,7 @@ Stories:
   US-29: Fehler quittieren (Dashboard, Filter, Aufheben, erneut gescheitert)
   US-30: Sprache der Inhalte: Deutsch (Schweiz) ohne ß, dann Englisch; alter Job veraltet
   US-36: Duplikat-Gruppe ganz löschen („Alle löschen“): nur die gezeigten Dateien, alles in einen Papierkorb
+  US-37: Datenbank ausgelastet → Job wartet, Pipeline pausiert, kein Fehler
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -2755,6 +2756,191 @@ async def _duplicate_page_keys():
     return {k for g in groups for k in g["member_keys"]}
 
 
+# ══════════════════════════════════════════════════════════════
+# US-37: Datenbank ausgelastet
+# ══════════════════════════════════════════════════════════════
+class DbLock:
+    """SQLite's write lock, held from a connection of its own for `seconds`:
+    a disk so busy that no other write gets through."""
+
+    def __init__(self, seconds):
+        import threading
+        self.seconds, self.held, self.thread = seconds, threading.Event(), None
+
+    def _hold(self):
+        import sqlite3
+        con = sqlite3.connect(os.environ["DATABASE_PATH"], timeout=60)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            self.held.set()
+            time.sleep(self.seconds)
+            con.rollback()
+        finally:
+            con.close()
+
+    async def take(self):
+        import threading
+        self.thread = threading.Thread(target=self._hold, daemon=True)
+        self.thread.start()
+        if not await asyncio.to_thread(self.held.wait, 60):
+            raise RuntimeError("write lock not taken")
+
+    async def released(self):
+        if self.thread is not None:
+            await asyncio.to_thread(self.thread.join, 120)
+
+
+class ShortBusyTimeout:
+    """This process's connections give up on a locked database after
+    `seconds` instead of the app's ten minutes: the same error live got when
+    a stalled disk held the lock longer than that."""
+
+    def __init__(self, seconds):
+        self.ms = int(seconds * 1000)
+
+    def _set(self, dbapi_conn, _record):
+        cur = dbapi_conn.cursor()
+        cur.execute(f"PRAGMA busy_timeout={self.ms}")
+        cur.close()
+
+    async def __aenter__(self):
+        import sqlalchemy
+        from database import engine
+        sqlalchemy.event.listen(engine.sync_engine, "connect", self._set)
+        await engine.dispose()
+        return self
+
+    async def __aexit__(self, *exc):
+        import sqlalchemy
+        from database import engine
+        sqlalchemy.event.remove(engine.sync_engine, "connect", self._set)
+        await engine.dispose()
+
+
+async def _log_messages(key, since):
+    from database import async_session
+    from models import SystemLog
+    from sqlalchemy import select
+    async with async_session() as s:
+        return (await s.execute(select(SystemLog.message).where(
+            SystemLog.message.like(f"%{key}%"), SystemLog.created_at >= since))).scalars().all()
+
+
+async def test_us37_database_busy():
+    """US-37: the database takes no write in time (live 2026-12-05: a large
+    copy onto the same disks, writes waited longer than SQLite's ten minutes,
+    23 jobs ended in error). Infrastructure is never a job's fault: the job
+    waits in the queue, the pipeline pauses, nothing goes to error/, and it
+    goes on once the database writes again."""
+    print("\n-- US-37: Datenbank ausgelastet -> Job wartet, kein Fehler --")
+    from datetime import datetime
+    import pipeline
+    import services
+    import worker
+    from config import config_manager
+    from database import async_session
+    from models import Job
+    from sqlalchemy import update
+    from test_support.invariants import check_no_file_lost
+    started = datetime.now()
+    async with RerunStage():
+        set_id = await e2e_set("us37", target_mode="library", write_mode="direct")
+
+        # A: the lock comes while IA-08 files the picture.
+        path = noise_jpg(f"{INBOX}/__e2e_us37a_{TS}.jpg")
+        CLEANUP_FILES.append(path)
+        key = f"E2E-US37A-{TS}"
+        job_id = await queued_job(set_id, path, key)
+        real_ia08 = dict(pipeline.MAIN_STEPS)["IA-08"]
+        lock = DbLock(3)
+
+        async def ia08_on_locked_db(job, session):
+            await lock.take()
+            return await real_ia08(job, session)
+        async with ShortBusyTimeout(2):
+            with replaced_step("IA-05", ai_stand_in()), replaced_step("IA-08", ia08_on_locked_db):
+                await worker._run_job(job_id, os.path.basename(path), key)
+            await lock.released()
+        job = await get_job(job_id)
+        check("US37-01 Datenbank gesperrt bei IA-08: Job wartet in der Warteschlange, kein Fehler",
+              job.status == "queued" and not job.error_message, f"{job.status} {(job.error_message or '')[:300]}")
+        check("US37-02 Datei noch im Eingang, nichts in error/",
+              job.original_path == path and os.path.isfile(path) and not os.path.exists(f"{E2E_ROOT}/lib_us37/error"),
+              f"{job.original_path}")
+        ia08 = [r for r in await runs_of(job_id) if r.module == "IA-08"]
+        check("US37-03 der Lauf von IA-08 ist unvollendet geschlossen",
+              bool(ia08) and all(r.status == "superseded" for r in ia08), f"{[(r.status, r.error) for r in ia08]}")
+        messages = await _log_messages(key, started)
+        check("US37-04 Log: der Job wartet wegen der Datenbank",
+              any("wartet" in m and services.DATABASE in m for m in messages), f"{messages}")
+        check("US37-05 von Hand pausiert bleibt von Hand pausiert",
+              await config_manager.get("pipeline.paused") is True
+              and not await config_manager.get("pipeline.auto_paused_reason", ""))
+        with replaced_step("IA-05", ai_stand_in()):
+            await worker._run_job(job_id, os.path.basename(path), key)
+        job = await get_job(job_id)
+        CLEANUP_FILES.append(job.target_path or "")
+        check("US37-06 Datenbank wieder frei: Job fertig, Datei in der Ablage, Eingang leer",
+              job.status in ("done", "review") and not job.error_message and os.path.isfile(job.target_path or "")
+              and job.target_path.startswith(f"{E2E_ROOT}/lib_us37/") and not os.path.exists(path),
+              f"{job.status} {job.target_path} {job.error_message}")
+        res = await check_no_file_lost([job_id])
+        check("US37-07 Invariante: keine Datei verloren", res.ok, res.summary())
+
+        # B: a write on the locked database fails outside any module (live:
+        # "Pipeline-Crash — Status auf error gesetzt").
+        path_b = noise_jpg(f"{INBOX}/__e2e_us37b_{TS}.jpg")
+        CLEANUP_FILES.append(path_b)
+        key_b = f"E2E-US37B-{TS}"
+        job_b = await queued_job(set_id, path_b, key_b)
+        lock_b = DbLock(3)
+
+        async def pipeline_on_locked_db(jid):
+            async with async_session() as s:
+                await s.execute(update(Job).where(Job.id == jid, Job.status == "queued").values(status="processing"))
+                await s.commit()
+            await lock_b.take()
+            async with async_session() as s:
+                await s.execute(update(Job).where(Job.id == jid).values(current_step="IA-01"))
+                await s.commit()
+        worker.run_pipeline = pipeline_on_locked_db
+        try:
+            async with ShortBusyTimeout(2):
+                await worker._run_job(job_b, os.path.basename(path_b), key_b)
+                await lock_b.released()
+        finally:
+            worker.run_pipeline = pipeline.run_pipeline
+        job = await get_job(job_b)
+        check("US37-08 Absturz auf gesperrter Datenbank ausserhalb eines Moduls: Job wartet, kein Fehler",
+              job.status == "queued" and not job.error_message, f"{job.status} {(job.error_message or '')[:300]}")
+        with replaced_step("IA-05", ai_stand_in()):
+            await worker._run_job(job_b, os.path.basename(path_b), key_b)
+        job = await get_job(job_b)
+        CLEANUP_FILES.append(job.target_path or "")
+        check("US37-09 danach läuft er durch", job.status in ("done", "review") and os.path.isfile(job.target_path or ""),
+              f"{job.status} {job.error_message}")
+
+        # C: the check the health watcher asks.
+        lock_c = DbLock(8)
+        await lock_c.take()
+        ok_locked, detail_locked = await services.check(services.DATABASE)
+        await lock_c.released()
+        ok_free, detail_free = await services.check(services.DATABASE)
+        check("US37-10 Prüfung: gesperrt → nicht bereit, frei → bereit", not ok_locked and ok_free,
+              f"{detail_locked} / {detail_free}")
+
+        # D: an auto-pause for the database; the app's health watcher lifts it.
+        await config_manager.set("pipeline.paused", False)
+        await services.pause(services.DATABASE, detail_locked, where=key, error="US-37")
+        reason = await config_manager.get("pipeline.auto_paused_reason", "")
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and await config_manager.get("pipeline.auto_paused_reason", ""):
+            await asyncio.sleep(2)
+        check("US37-11 Auto-Pause wegen der Datenbank, der Health-Watcher setzt fort",
+              reason == services.DATABASE and not await config_manager.get("pipeline.auto_paused_reason", "")
+              and await config_manager.get("pipeline.paused") is False, f"{reason}")
+
+
 async def test_us24_immich_down():
     print("\n-- US-24: Immich nicht erreichbar --")
     await service_story("US24", "Immich", ConfigStage(immich__url="http://127.0.0.1:9"),
@@ -3283,6 +3469,7 @@ async def main():
         test_us34_orphan_found_again,
         test_us35_damaged_tags,
         test_us36_delete_group,
+        test_us37_database_busy,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

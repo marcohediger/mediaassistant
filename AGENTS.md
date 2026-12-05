@@ -53,7 +53,7 @@ MediaAssistant/
 │   ├── runs.py                 # module_runs: einziger Schreiber, step_result als abgeleitete Sicht
 │   ├── reruns.py               # Aufträge „Neu ausführen": anlegen, Feeder, verfolgen, abbrechen
 │   ├── resources.py            # Betriebsmittel-Grenzen (ai, geo, immich, io, cpu), max_jobs
-│   ├── services.py             # Dienste der Pipeline (KI, Geocoding, Immich): Prüfung, Auto-Pause
+│   ├── services.py             # Dienste der Pipeline (KI, Geocoding, Immich, Datenbank): Prüfung, Auto-Pause
 │   ├── storage.py              # Laufwerke der Sets (Eingänge, Basis-Pfade): Markierung .mediaassistant, Prüfung
 │   ├── tag_spelling.py         # Schreibweisen: Gruppen, Umlaut-Fälle, kaputte Zeichen, Übersetzung in die Sprache der Inhalte (KI)
 │   ├── content_language.py     # Sprache der Inhalte (en, de-CH): Gruppen-Namen, Prompt-Platzhalter, Geocoding-Sprache, ß → ss
@@ -399,6 +399,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-34: Verwaiste zurückholen** | Echter Upload, Zustand von Live nachgestellt (Ziel leer, automatisch verwaist) → „Verwaiste aufräumen“ → Job wieder `done`, Ziel nachgetragen |
 | **US-35: Kaputte Tags ohne Lösung** | Eines von Hand berichtigt (→), beim anderen die Bilder neu getaggt (↻): Auftrag „Neu ausführen“, Tag nur beim Bild mit Job entfernt, IA-05 neu |
 | **US-36: Duplikat-Gruppe ganz löschen** | Drei gleiche Dateien → „Alle löschen“ → gewachsene Gruppe abgelehnt, sonst alle Jobs `deleted`, Bild im Papierkorb von Immich, Kopien im Papierkorb des Sets, Gruppe weg von der Seite |
+| **US-37: Datenbank ausgelastet** | Schreibsperre der Datenbank während IA-08 bzw. ausserhalb eines Moduls (kurze Wartezeit nur im Testprozess) → Job wartet, Lauf unvollendet geschlossen, nichts nach `error/`; danach läuft er durch; Prüfung und Auto-Pause mit Health-Watcher |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -626,9 +627,20 @@ Test, der Laufwerke prüft, legt seine Ordner ausserhalb an (`/var/tmp/…`).
 Einen fehlenden Laufwerk-Zustand nie mit „Datei fehlt" verwechseln: kein
 Exemplar als `missing`, kein Job als Fehler.
 
+**Datenbank (`services.DATABASE`, ab 3.8.4).** Bekommt SQLite einen
+Schreibzugriff nicht innerhalb des `busy_timeout` (600 s) durch („database is
+locked“) oder gibt das WAL-Sperrprotokoll auf („locking protocol“), ist die
+Platte darunter blockiert — auf Live am 2026-12-05 durch eine grosse Kopie auf
+dieselben Platten, 23 Jobs endeten als Fehler. `services.db_busy(exc)` erkennt
+das über die ganze Kette (`orig`, `PendingRollbackError`, `__cause__`). Im
+Modul: Session zurückrollen, Job neu lesen, Grund `database_busy` (hält jedes
+Modul an), Job parkt. Ausserhalb eines Moduls fängt es der Worker
+(`_run_job`) ab und parkt den Job über `pipeline.park_job`. Die Prüfung des
+Health-Watchers ist ein eigener kleiner Schreibzugriff (höchstens 5 s).
+
 Ein Test, der einen Dienst absichtlich ausfallen lässt, pausiert die ganze
 Pipeline — den vorgefundenen Pause-Zustand merken und im finally
-wiederherstellen (US-23 … US-27).
+wiederherstellen (US-23 … US-27, US-37).
 
 ### Dev-Container und gleichzeitige Testläufe
 
@@ -838,6 +850,7 @@ Mantra:
 | 52 dauerhaft blockierte Jobs | Hingen an einem alten Immich-Fehler und wurden nie erneut versucht. | v2.32.4 |
 | Fremdes Immich-Asset hätte gelöscht werden können | `safe_upload_asset` rief bei einem Duplikat `delete_asset(force=True)` auf die **bestehende** Asset-ID. Seither wird `status` gelesen und `orphan_id` nur bei `status != "duplicate"` gesetzt. | v2.32.5 |
 | Tag-Entfernung meldete Erfolg, war aber unvollständig | `list_tag_assets` folgte nur `nextCursor`; ältere Instanzen liefern nur `nextPage`. Es wurden je Tag nur die ersten 1000 Zuordnungen entfernt. | v2.32.16 |
+| `MA-2026-72262` … `-72292` | Grosse Kopie in den Eingang auf denselben Platten: Schreibzugriffe der Datenbank warteten über 10 min, 23 Jobs endeten als Fehler („database is locked“, „locking protocol“) | v3.8.4 |
 
 Weitere Details siehe `CHANGELOG.md`.
 

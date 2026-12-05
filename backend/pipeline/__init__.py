@@ -176,7 +176,7 @@ async def _run_pipeline(job_id: int):
         if found is not None:
             await storage.pause(found, where=f"{job.debug_key} vor dem Start",
                                 error=storage.describe(found, await services.ui_texts()))
-            await _park(session, job, services.STORAGE, runs.params_of(job).get("_rerun"))
+            await park_job(session, job, services.STORAGE, runs.params_of(job).get("_rerun"))
             return
 
         if reprocess.PREPARE_SOURCE in runs.params_of(job):
@@ -220,7 +220,7 @@ async def _run_pipeline(job_id: int):
         await executor.run_main(ctx)
         pipeline_failed, duplicate_detected = ctx.pipeline_failed, ctx.duplicate
         if ctx.parked:
-            await _park(session, job, ctx.parked, ctx.rerun)
+            await park_job(session, job, ctx.parked, ctx.rerun)
             return
 
         # Move failed file to error/ immediately (before finalizers) — never
@@ -291,7 +291,7 @@ async def _run_pipeline(job_id: int):
         gc.collect()
 
 
-async def _park(session, job, reason: str, rerun: dict | None) -> None:
+async def park_job(session, job, reason: str, rerun: dict | None) -> None:
     """A service the next module needs is down (auto-pause): the job goes
     back to the queue — atomically, finished runs and run parameters stay —
     and goes on from there after the pause (3.5). No finalizers yet."""

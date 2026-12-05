@@ -1,10 +1,11 @@
 """The services the pipeline depends on: AI backend, geocoding, Immich — and
-the storage it works on (storage.py).
+the storage it works on (storage.py) and its own database.
 
 A missing service is a problem of the infrastructure, never of a job. When
 a module that needs one fails and the service turns out to be unusable —
 unreachable, the configured model gone, the key refused, answering with
-errors, a drive not mounted — the whole pipeline pauses itself and the job
+errors, a drive not mounted, the database taking no write in time (the
+disk under it stalled) — the whole pipeline pauses itself and the job
 that noticed goes back to the queue like every other (no error, no review,
 nothing moved to error/). The health watcher resumes the pipeline once the
 service is usable again; the parked jobs go on from where they stopped. A
@@ -12,6 +13,9 @@ pipeline paused by hand stays paused: the watcher only lifts its own pauses.
 
     REASONS          resource class (pipeline.registry) -> auto-pause reason
     STORAGE          the auto-pause reason of an unusable storage root
+    DATABASE         the auto-pause reason of a database that takes no write
+                     in time (the disk under it stalled or overloaded)
+    db_busy(exc)     does `exc` come from such a database?
     check(reason)    is the service behind a pause reason usable? (ok, detail)
     down(resource, exc=None)
                      (reason, detail) when a failure of a module that uses
@@ -25,16 +29,74 @@ pipeline paused by hand stays paused: the watcher only lifts its own pauses.
 The checks are the ones the dashboard shows for its module cards
 (routers/dashboard.py), so what pauses the pipeline is what the user sees.
 """
+import asyncio
+import sqlite3
 import time
 from datetime import datetime
+
+import sqlalchemy.exc
 
 from config import config_manager
 from system_logger import log_error, log_info
 
 REASONS = {"ai": "ai_unreachable", "geo": "geo_unreachable", "immich": "immich_unreachable"}
 STORAGE = "storage_unreachable"
+DATABASE = "database_busy"
 NOTE_EVERY_S = 600
+# A write the database check gets through slower than this counts as "not
+# ready": with the pipeline resumed, every job would wait as long per write.
+DB_PROBE_S = 5.0
+# SQLite busy past its timeout, or its WAL lock protocol giving up: the disk
+# did not keep up. Both reached live jobs on 2026-12-05 during a large copy.
+_DB_BUSY = ("database is locked", "locking protocol")
 _noted: dict[tuple, float] = {}
+
+
+def db_busy(exc: BaseException | None) -> bool:
+    """Does `exc` come from a database that took no write in time? Follows
+    the chain: SQLAlchemy wraps SQLite's error (``orig``), a later use of the
+    failed session names it in a PendingRollbackError, and a step may raise
+    its own error from it."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (sqlite3.OperationalError, sqlalchemy.exc.OperationalError,
+                            sqlalchemy.exc.PendingRollbackError)) \
+                and any(text in str(exc) for text in _DB_BUSY):
+            return True
+        exc = getattr(exc, "orig", None) or exc.__cause__ or exc.__context__
+    return False
+
+
+def _probe_database() -> float:
+    """One small write of its own, as every job makes many: the time it took."""
+    import database
+    started = time.monotonic()
+    con = sqlite3.connect(database.DATABASE_PATH, timeout=DB_PROBE_S)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("UPDATE config SET value = value WHERE key = 'pipeline.paused'")
+        con.commit()
+    finally:
+        con.close()
+    return time.monotonic() - started
+
+
+async def _check_database(texts: dict) -> tuple[bool, str]:
+    d = texts.get("dashboard", {})
+    try:
+        seconds = await asyncio.to_thread(_probe_database)
+    except sqlite3.OperationalError as exc:
+        return False, d.get("database_busy", "{error}").replace("{error}", str(exc))
+    if seconds > DB_PROBE_S:
+        return False, d.get("database_slow", "{s} s").replace("{s}", f"{seconds:.1f}")
+    return True, d.get("database_ok", "{s} s").replace("{s}", f"{seconds:.2f}")
+
+
+def db_detail(exc: BaseException, texts: dict) -> str:
+    """The pause detail for a write that failed on a busy database."""
+    text = next((t for t in _DB_BUSY if t in str(exc)), type(exc).__name__)
+    return texts.get("dashboard", {}).get("database_busy", "{error}").replace("{error}", text)
 
 
 async def ui_texts() -> dict:
@@ -47,6 +109,8 @@ async def check(reason: str) -> tuple[bool, str]:
     if reason == STORAGE:
         import storage
         return await storage.check(await ui_texts())
+    if reason == DATABASE:
+        return await _check_database(await ui_texts())
     # Local import: the dashboard router imports much of the app.
     from routers.dashboard import _check_ai_backends, _check_geocoding, _check_immich
     checks = {"ai_unreachable": _check_ai_backends, "geo_unreachable": _check_geocoding,
@@ -133,9 +197,10 @@ async def clear() -> None:
 
 async def paused_for(resource: str) -> str | None:
     """The auto-pause reason that stops modules of this resource, if any.
-    Missing storage stops every module: each may touch the job's file."""
+    Missing storage stops every module: each may touch the job's file. A
+    busy database stops every module too: each writes its run."""
     reason = await config_manager.get("pipeline.auto_paused_reason", "") or ""
-    if reason == STORAGE:
+    if reason in (STORAGE, DATABASE):
         return reason
     want = REASONS.get(resource)
     return reason if want is not None and reason == want else None

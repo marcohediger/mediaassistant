@@ -25,7 +25,7 @@ from config import config_manager
 from database import async_session
 from inputs.common import needs_immich_download
 from models import FileOp, Job, ModuleRun
-from pipeline import active_runs, reprocess, run_pipeline
+from pipeline import active_runs, park_job, reprocess, run_pipeline
 from system_logger import log_error, log_info, log_warning
 
 logger = logging.getLogger("mediaassistant.worker")
@@ -383,6 +383,17 @@ async def _run_job(job_id: int, filename: str, debug_key: str):
         tb = traceback.format_exc()
         logger.error(f"Pipeline error {debug_key}: {e}\n{tb}")
         try:
+            if services.db_busy(e):
+                # The database took no write in time (its disk stalled): no
+                # fault of the job. The pipeline pauses, the job waits in the
+                # queue, and its interrupted runs resume after the pause.
+                await services.pause(services.DATABASE, services.db_detail(e, await services.ui_texts()),
+                                     where=debug_key, error=f"{type(e).__name__}: {e}", tb=tb)
+                async with async_session() as session:
+                    job = await session.get(Job, job_id)
+                    if job is not None:
+                        await park_job(session, job, services.DATABASE, runs.params_of(job).get("_rerun"))
+                return
             async with async_session() as session:
                 job = await session.get(Job, job_id)
                 rerun = job is not None and "_rerun" in runs.params_of(job)
