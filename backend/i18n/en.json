@@ -391,7 +391,15 @@
     "msg_delete_failed": "{name} was not deleted: {detail}",
     "kind_video": "Video · check yourself",
     "kind_video_title": "For videos the detection compares a single frame only — two different clips of one scene look the same. «Clean up automatically» leaves this group out.",
-    "msg_keep_kept_trashed": "{name} is in the Immich trash, so it was not kept. Restore the picture in Immich or keep another picture of the group. Nothing was deleted."
+    "msg_keep_kept_trashed": "{name} is in the Immich trash, so it was not kept. Restore the picture in Immich or keep another picture of the group. Nothing was deleted.",
+    "delete_group": "Delete all",
+    "delete_group_title": "Delete the whole group?",
+    "delete_group_text": "All {n} files of this group go to the trash, the picture in Immich too (into Immich's trash). They can be restored for 30 days. A picture a job outside this group uses stays.",
+    "delete_group_ok": "Delete all",
+    "msg_delete_group_done": "The group of {name} is deleted: {n} files in the trash.",
+    "msg_delete_group_partial": "The group of {name} is deleted ({n} files), but not everything went to the trash: {detail}",
+    "msg_delete_group_changed": "The group of {name} was not deleted: it has changed in the meantime. Nothing was deleted — please look at it again.",
+    "msg_delete_group_refused": "The group of {name} was not deleted: {detail}. Nothing was deleted."
   },
   "settings": {
     "title": "Settings",

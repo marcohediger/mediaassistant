@@ -31,6 +31,7 @@ Stories:
   US-28: Ausgewählte Jobs löschen (Job-Liste, auch „Alle Treffer“)
   US-29: Fehler quittieren (Dashboard, Filter, Aufheben, erneut gescheitert)
   US-30: Sprache der Inhalte: Deutsch (Schweiz) ohne ß, dann Englisch; alter Job veraltet
+  US-36: Duplikat-Gruppe ganz löschen („Alle löschen“): nur die gezeigten Dateien, alles in einen Papierkorb
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -2690,6 +2691,70 @@ async def test_us35_damaged_tags():
         await restore_pause(found)
 
 
+async def ma_form(path, fields):
+    """A form post as the page sends it: (status, the notice of the redirect)."""
+    import httpx
+    from urllib.parse import parse_qs, urlparse
+    async with httpx.AsyncClient(timeout=120, follow_redirects=False) as c:
+        r = await c.post(f"{MA_URL}{path}", data=fields)
+    query = parse_qs(urlparse(r.headers.get("location", "")).query)
+    return r.status_code, {k: v[0] for k, v in query.items()}
+
+
+async def test_us36_delete_group():
+    """US-36: "Alle löschen" in the duplicate review — none of the files of a
+    group is wanted. Only the files the page showed; every copy goes to a
+    trash (Immich's, the set's), nothing is deleted for good."""
+    print("\n-- US-36: Duplikat-Gruppe ganz löschen --")
+    import fileops
+    from immich_client import get_asset_state
+    paths = [f"{INBOX}/__e2e_us36{c}_{TS}.jpg" for c in "abc"]
+    make_unique_jpg(paths[0])
+    for p in paths[1:]:
+        shutil.copy2(paths[0], p)
+    CLEANUP_FILES.extend(paths)
+    first = await get_job(await create_and_run_job(os.path.basename(paths[0]), paths[0], use_immich=True))
+    asset = first.immich_asset_id
+    if asset:
+        CLEANUP_ASSETS.append(asset)
+    second = await get_job(await create_and_run_job(os.path.basename(paths[1]), paths[1], use_immich=True))
+    check("US36-01 Vorbereitung: Original in Immich, Kopie als Duplikat",
+          first.status == "done" and asset and second.status == "duplicate",
+          f"{first.status} {asset} / {second.status}")
+    shown = [first.debug_key, second.debug_key]
+    third = await get_job(await create_and_run_job(os.path.basename(paths[2]), paths[2], use_immich=True))
+
+    status, notice = await ma_form("/api/duplicates/delete-group", {"group_key": first.debug_key, "keys": shown})
+    now = [await get_job(j.id) for j in (first, second, third)]
+    check("US36-02 Gruppe hat inzwischen eine Datei mehr: abgelehnt, nichts gelöscht",
+          status == 303 and notice.get("msg") == "delete_group_changed"
+          and [j.status for j in now] == ["done", "duplicate", "duplicate"]
+          and await get_asset_state(asset) == "present", f"{status} {notice} {[j.status for j in now]}")
+
+    shown.append(third.debug_key)
+    status, notice = await ma_form("/api/duplicates/delete-group", {"group_key": first.debug_key, "keys": shown})
+    now = [await get_job(j.id) for j in (first, second, third)]
+    check("US36-03 alle drei gelöscht, Meldung nennt die Anzahl",
+          notice.get("msg") == "delete_group_done" and notice.get("n") == "3"
+          and all(j.status == "deleted" for j in now), f"{status} {notice} {[j.status for j in now]}")
+    check("US36-04 das Bild liegt im Papierkorb von Immich, nicht endgültig gelöscht",
+          await get_asset_state(asset) == "trashed", await get_asset_state(asset))
+    held = []
+    for j in (second, third):
+        held += [(c.kind, c.state) for c in await fileops.copies(j.id, states=("present", "trashed"))
+                 if c.kind != "immich"]
+    check("US36-05 die Dateien der Duplikate liegen im Papierkorb des Sets, keine mehr in der Ablage",
+          held and all(s == "trashed" for _k, s in held), f"{held}")
+    check("US36-06 die Gruppe ist nicht mehr auf der Seite",
+          first.debug_key not in await _duplicate_page_keys())
+
+
+async def _duplicate_page_keys():
+    from routers.duplicates import _build_group_index
+    groups, _ = await _build_group_index()
+    return {k for g in groups for k in g["member_keys"]}
+
+
 async def test_us24_immich_down():
     print("\n-- US-24: Immich nicht erreichbar --")
     await service_story("US24", "Immich", ConfigStage(immich__url="http://127.0.0.1:9"),
@@ -3217,6 +3282,7 @@ async def main():
         test_us33_place_name_into_tree,
         test_us34_orphan_found_again,
         test_us35_damaged_tags,
+        test_us36_delete_group,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

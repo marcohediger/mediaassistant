@@ -391,7 +391,15 @@
     "msg_delete_failed": "{name} wurde nicht gelöscht: {detail}",
     "kind_video": "Video · selbst prüfen",
     "kind_video_title": "Bei Videos vergleicht die Erkennung nur ein Standbild — zwei verschiedene Clips derselben Szene sehen gleich aus. «Automatisch bereinigen» lässt diese Gruppe aus.",
-    "msg_keep_kept_trashed": "{name} liegt im Immich-Papierkorb und wurde deshalb nicht behalten. Stelle das Bild in Immich wieder her oder behalte ein anderes Bild der Gruppe. Es wurde nichts gelöscht."
+    "msg_keep_kept_trashed": "{name} liegt im Immich-Papierkorb und wurde deshalb nicht behalten. Stelle das Bild in Immich wieder her oder behalte ein anderes Bild der Gruppe. Es wurde nichts gelöscht.",
+    "delete_group": "Alle löschen",
+    "delete_group_title": "Ganze Gruppe löschen?",
+    "delete_group_text": "Alle {n} Dateien dieser Gruppe kommen in den Papierkorb, auch das Bild in Immich (in den Papierkorb von Immich). Sie lassen sich 30 Tage lang wiederherstellen. Ein Bild, das ein Job ausserhalb dieser Gruppe verwendet, bleibt.",
+    "delete_group_ok": "Alle löschen",
+    "msg_delete_group_done": "Die Gruppe von {name} ist gelöscht: {n} Dateien im Papierkorb.",
+    "msg_delete_group_partial": "Die Gruppe von {name} ist gelöscht ({n} Dateien), aber nicht alles kam in den Papierkorb: {detail}",
+    "msg_delete_group_changed": "Die Gruppe von {name} wurde nicht gelöscht: Sie hat sich inzwischen verändert. Es wurde nichts gelöscht — bitte noch einmal ansehen.",
+    "msg_delete_group_refused": "Die Gruppe von {name} wurde nicht gelöscht: {detail}. Es wurde nichts gelöscht."
   },
   "settings": {
     "title": "Einstellungen",

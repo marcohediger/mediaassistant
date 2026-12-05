@@ -868,18 +868,19 @@ async def _drop_plan(session, job) -> None:
     await runs.set_values(session, job, {PLAN_KEY: None})
 
 
-async def _claim_group(kept_id: int, member_ids: list[int], *, source: str, user_kept: bool,
-                       resume: dict | None) -> tuple[dict, dict | None, dict | None]:
+async def _claim_group(kept_id: int | None, member_ids: list[int], *, source: str, user_kept: bool,
+                       resume: dict | None, action: str | None = None) -> tuple[dict, dict | None, dict | None]:
     """Claim every member for the resolution (R-09).
 
     Returns (members by id, plan, problem). The members are snapshots read
-    in the claim transaction; nothing may write them back.
+    in the claim transaction; nothing may write them back. With action
+    "delete" no member is kept (kept_id None): the whole group goes.
     """
     async with async_session() as session:
         jobs = {j.id: j for j in (await session.execute(
             select(Job).where(Job.id.in_(member_ids)))).scalars().all()}
-    kept = jobs.get(kept_id)
-    if kept is None:
+    deleting = action == "delete"
+    if (jobs.get(kept_id) is None and not deleting) or not jobs:
         return {}, None, _problem("not_found", "Die Datei gibt es nicht mehr", fatal=True)
     busy, dry, seen = [], [], {}
     for jid, job in jobs.items():
@@ -904,12 +905,13 @@ async def _claim_group(kept_id: int, member_ids: list[int], *, source: str, user
                                   fatal=True, jobs=", ".join(dry))
     prev = dict(resume["prev"]) if resume else {str(jid): status for jid, status in seen.items()}
     kept_prev = prev.get(str(kept_id))
-    if kept_prev not in _KEEPABLE:
+    if kept_prev not in _KEEPABLE and not deleting:
         return {}, None, _problem("kept_status", f"Eine Datei im Status '{kept_prev}' kann nicht behalten werden",
                                   fatal=True, status=str(kept_prev))
     plan = resume or {
         "id": uuid.uuid4().hex, "kept": kept_id, "members": sorted(seen), "source": source,
         "user_kept": user_kept, "since": datetime.now().isoformat(timespec="seconds"), "prev": prev,
+        **({"action": action} if action else {}),
     }
     async with async_session() as session:
         for jid, status in seen.items():
@@ -1569,6 +1571,93 @@ async def _carry_out(members: dict, plan: dict, *, source: str, user_kept: bool)
     return Resolution(merge_notes, deleted, errors, problems)
 
 
+async def _delete_group(member_ids: list[int], *, source: str, resume: dict | None = None) -> Resolution:
+    """Delete a whole group: no file of it is wanted ("Alle löschen").
+
+    Every member is retired like a donor: its own copies go to the trash —
+    the set's, Immich's (never for good) — an asset a job outside the group
+    uses stays. Claimed like a resolution, so a crash in between is taken
+    up again by resume_interrupted_resolutions.
+    """
+    members, plan, problem = await _claim_group(None, member_ids, source=source, user_kept=True,
+                                                resume=resume, action="delete")
+    if problem:
+        await log_warning("duplicates", f"{source}: Gruppe löschen nicht begonnen", problem["text"])
+        return Resolution([], 0, 0, [problem])
+    try:
+        return await _carry_out_delete(members, plan, source=source)
+    except Exception as exc:
+        logger.exception("deleting duplicate group %s failed", plan["id"])
+        await log_error("duplicates", f"{source}: Gruppe löschen abgebrochen",
+                        f"Plan {plan['id'][:8]}: {type(exc).__name__}: {exc}")
+        return Resolution([], 0, 0, [_problem("failed", f"{type(exc).__name__}: {exc}", fatal=True,
+                                              detail=str(exc))])
+    finally:
+        _ACTIVE.difference_update(members)
+
+
+async def _carry_out_delete(members: dict, plan: dict, *, source: str) -> Resolution:
+    prev = plan["prev"]
+    group_ids = set(members)
+    actor = "user:delete-group"
+    reason = f"Duplikat-Gruppe gelöscht ({source})"
+    await log_info("duplicates", f"{source}: Start Gruppe löschen",
+                   f"Mitglieder={[f'{j.debug_key} ({prev.get(str(j.id))})' for j in members.values()]}, "
+                   f"Plan {plan['id'][:8]}")
+    outcomes = {}
+    for jid in sorted(members):
+        # Read again: a member before may have let go of an asset both used.
+        async with async_session() as session:
+            job = await session.get(Job, jid)
+        out = await _retire_donor(job, None, group_ids, set(), None, actor=actor, reason=reason)
+        outcomes[jid] = out
+        log = log_info if out["ok"] else log_warning
+        await log("duplicates", f"{job.debug_key} {'gelöscht' if out['ok'] else 'nicht gelöscht'} (Gruppe löschen)",
+                  f"{out['trashed']} Exemplar(e) im Papierkorb" + (f"; {'; '.join(out['notes'])}" if out["notes"] else ""))
+
+    problems = []
+    told = set()  # an asset two members shared is named once
+    deleted = errors = 0
+    async with async_session() as session:
+        rows = {j.id: j for j in (await session.execute(
+            select(Job).where(Job.id.in_(list(group_ids))))).scalars().all()}
+        now = datetime.now()
+        for jid, out in outcomes.items():
+            row = rows[jid]
+            await _drop_plan(session, row)
+            if out["ok"]:
+                row.status = "deleted"
+                row.error_message = f"Duplicate group deleted ({source})"
+                row.target_path = None
+                row.immich_asset_id = None
+                row.file_hash = None
+                row.phash = None
+                row.completed_at = now
+                deleted += 1
+                # What stayed on purpose (another job uses it) is said, not hidden.
+                for note in out["notes"]:
+                    subject = re.split(r" bleibt| gehört|: ", note, maxsplit=1)[0]
+                    if "bleibt" in note and subject not in told:
+                        told.add(subject)
+                        problems.append(_problem("kept", note, name=row.filename, detail=note))
+            else:
+                row.status = prev.get(str(jid), "duplicate")
+                if out["local_gone"]:
+                    row.target_path = None
+                if out["asset_gone"]:
+                    if row.target_path and row.target_path.startswith("immich:"):
+                        row.target_path = None
+                    row.immich_asset_id = None
+                errors += 1
+                problems.append(_problem("member_failed", "; ".join(out["notes"]), name=row.filename,
+                                         detail="; ".join(out["notes"])))
+        await session.commit()
+
+    await log_info("duplicates", f"{source}: Gruppe gelöscht: {deleted} von {len(outcomes)}",
+                   "; ".join(p["text"] for p in problems))
+    return Resolution([], deleted, errors, problems)
+
+
 async def resume_interrupted_resolutions() -> int:
     """Carry out resolutions a crash left half done (members in 'resolving').
 
@@ -1602,6 +1691,13 @@ async def resume_interrupted_resolutions() -> int:
             if plan.get("action") == "single":
                 # A not-duplicate / delete that stopped half way: give the job back.
                 await _release(plan, plan.get("members") or [])
+                continue
+            if plan.get("action") == "delete":
+                # Every step may run twice: what is in the trash already is not held any more.
+                res = await _delete_group(plan.get("members") or [], source=plan.get("source") or "resume",
+                                          resume=plan)
+                if res.refused:
+                    await _release(plan, plan.get("members") or [])
                 continue
             res = await _resolve_duplicate_group(plan["kept"], plan.get("members") or [],
                                                  source=plan.get("source") or "resume",
@@ -1815,6 +1911,44 @@ async def delete_duplicate(request: Request):
     if not out["ok"]:
         return _redirect("/duplicates", "delete_failed", name=job.filename, detail="; ".join(out["notes"]))
     return RedirectResponse(url="/duplicates", status_code=303)
+
+
+@router.post("/api/duplicates/delete-group")
+async def delete_group(request: Request):
+    """"Alle löschen": every file of a group goes to the trash (_delete_group).
+
+    Only the files the page showed (form field `keys`): a group that gained
+    or lost a member since is left alone, nothing happens to a file the user
+    never saw."""
+    form = await request.form()
+    group_key = form.get("group_key")
+    shown = set(form.getlist("keys"))
+    if not group_key or not shown:
+        return RedirectResponse(url="/duplicates", status_code=303)
+
+    keys = await _group_keys(group_key, group_key)
+    async with async_session() as session:
+        # The same members the page shows: no deleted and no dry-run jobs (_build_group_index).
+        jobs = (await session.execute(select(Job).where(
+            Job.debug_key.in_(keys), Job.status != "deleted",
+            or_(Job.dry_run.is_(None), Job.dry_run.is_(False))))).scalars().all()
+    name = next((j.filename for j in jobs if j.debug_key == group_key), group_key)
+    now = {j.debug_key for j in jobs}
+    if now != shown:
+        await log_warning("duplicates", f"Review: Gruppe {group_key} nicht gelöscht, sie hat sich verändert",
+                          f"gezeigt: {', '.join(sorted(shown))}; jetzt: {', '.join(sorted(now))}")
+        return _redirect("/duplicates", "delete_group_changed", name=name)
+
+    await log_info("duplicates", f"Review: Gruppe {group_key} wird ganz gelöscht", ", ".join(sorted(now)))
+    res = await _delete_group([j.id for j in jobs], source="duplicate review")
+    if res.refused:
+        problem = next(p for p in res.problems if p.get("fatal"))
+        return _redirect("/duplicates", "delete_group_refused", name=name,
+                         detail=problem.get("jobs") or problem["text"])
+    if res.problems:
+        return _redirect("/duplicates", "delete_group_partial", tone="warning", name=name, n=res.deleted,
+                         detail="; ".join(p["text"] for p in res.problems))
+    return _redirect("/duplicates", "delete_group_done", tone="success", name=name, n=res.deleted)
 
 
 @router.post("/api/duplicates/re-evaluate-quality")

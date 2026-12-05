@@ -19,6 +19,10 @@ kept copy now, donors' own copies to the trash, final state in one commit):
        group counts as exact (its kind follows the duplicates' IA-02 only),
        "Automatisch bereinigen" resolves it; a really similar group next to
        it is left to the user and counted as skipped
+  D14: "Alle löschen": a shared asset goes to Immich's trash once and both
+       members are deleted; an asset a job outside the group uses stays and
+       the result names that job; a claim a crash left is carried out on the
+       next start
 
 The poller's own-upload filter (formerly IM-11/IM-12, deviceId) is covered by
 test_e2e_user_stories.py US-4: inputs.immich.new_assets against real Immich —
@@ -32,7 +36,7 @@ while the test runs (the worker must not take them) and restored afterwards.
 Cleanup in finally: jobs with their register rows (delete_test_jobs), the
 set, the sandbox, the uploaded assets.
 
-Run via:  docker exec mediaassistant-dev python /app/test_immich_dedup.py [D6 D7 D9 D11 D12 D13]
+Run via:  docker exec mediaassistant-dev python /app/test_immich_dedup.py [D6 D7 D9 D11 D12 D13 D14]
 """
 import asyncio, sys, os, time, shutil
 sys.path.insert(0, "/app")
@@ -453,6 +457,82 @@ async def test_d13_stale_ia02_of_kept_original():
 
 
 # ──────────────────────────────────────────────────────────────
+# D14: "Alle löschen" — no file of the group stays
+# ──────────────────────────────────────────────────────────────
+async def d14_pair(name, src, asset_id):
+    """An original in Immich and the poller's copy of the same asset."""
+    dup_path = copy_file(src, f"{DUP_DIR}/__{name.lower()}_poller_{TS}.jpg")
+    original = await add_job(f"{name}-INBOX", {
+        "IA-01": {"file_type": "JPEG", "file_size": 100}, "IA-02": {"status": "ok"},
+        "IA-08": {"immich_asset_id": asset_id},
+    }, original_path=f"{INBOX}/__{name.lower()}_inbox_{TS}.jpg", source_label="Inbox", status="done",
+        target_path=f"immich:{asset_id}", immich_asset_id=asset_id, use_immich=True, file_hash=sha256(src))
+    copy = await add_job(f"{name}-POLL", {
+        "IA-01": {"file_type": "JPEG", "file_size": 100},
+        "IA-02": {"status": "duplicate", "match_type": "exact", "original_debug_key": f"{TAG}-{name}-INBOX"},
+    }, original_path=dup_path, source_label="Immich", status="duplicate", target_path=dup_path,
+        immich_asset_id=asset_id, use_immich=True, file_hash=sha256(dup_path))
+    return original, copy, dup_path
+
+
+async def test_d14_delete_group():
+    from datetime import datetime, timedelta
+    from immich_client import ASSET_PRESENT
+    import routers.duplicates as dup
+
+    print("\n── D14: Ganze Gruppe löschen ──")
+    # a) Both members share one asset: it goes to Immich's trash once, both are deleted.
+    src = make_jpeg(f"{SANDBOX}/src/d14a.jpg")
+    asset_id = await upload(src)
+    original, copy, dup_path = await d14_pair("D14A", src, asset_id)
+    res = await dup._delete_group([original, copy], source="test-d14")
+    jobs = [await get_job(original), await get_job(copy)]
+    check("D14-01 geteiltes Asset: beide gelöscht, keine Meldung",
+          res.deleted == 2 and not res.problems and all(j.status == "deleted" for j in jobs),
+          f"deleted={res.deleted} problems={res.problems} {[j.status for j in jobs]}")
+    check("D14-02 das Asset liegt im Papierkorb von Immich", await asset_state(asset_id) == "trashed",
+          await asset_state(asset_id))
+    check("D14-03 die Datei der Kopie liegt im Papierkorb des Sets", not os.path.exists(dup_path)
+          and any(os.path.basename(dup_path) in files for _d, _s, files in os.walk(f"{BASE}/.papierkorb")))
+
+    # b) A job outside the group uses the asset: it stays, and the result says so.
+    src = make_jpeg(f"{SANDBOX}/src/d14b.jpg")
+    asset_id = await upload(src)
+    original, copy, dup_path = await d14_pair("D14B", src, asset_id)
+    outside = await add_job("D14B-OTHER", {"IA-02": {"status": "ok"}}, original_path=f"{INBOX}/__d14b_other_{TS}.jpg",
+                            source_label="Immich", status="done", target_path=f"immich:{asset_id}",
+                            immich_asset_id=asset_id, use_immich=True)
+    res = await dup._delete_group([original, copy], source="test-d14")
+    check("D14-04 Asset eines Jobs ausserhalb der Gruppe bleibt, die Meldung nennt den Job (einmal)",
+          await asset_state(asset_id) == ASSET_PRESENT and res.deleted == 2 and len(res.problems) == 1
+          and f"{TAG}-D14B-OTHER" in res.problems[0]["text"], f"problems={res.problems}")
+    check("D14-05 der Job ausserhalb ist unverändert", (await get_job(outside)).status == "done")
+
+    # c) A crash after the claim: the plan is carried out on the next start.
+    src = make_jpeg(f"{SANDBOX}/src/d14c.jpg")
+    asset_id = await upload(src)
+    original, copy, dup_path = await d14_pair("D14C", src, asset_id)
+    members, plan, problem = await dup._claim_group(None, [original, copy], source="test-d14", user_kept=True,
+                                                    resume=None, action="delete")
+    dup._ACTIVE.difference_update(members)
+    states = [(await get_job(j)).status for j in (original, copy)]
+    check("D14-06 beansprucht wie eine Auflösung", not problem and plan.get("action") == "delete"
+          and states == [dup.RESOLVING] * 2, f"{problem} {states}")
+    old = (datetime.now() - timedelta(minutes=20)).isoformat(timespec="seconds")
+    import runs
+    from database import async_session
+    async with async_session() as session:
+        for jid in (original, copy):  # the claim is older than _STALE_CLAIM now
+            await runs.set_values(session, await session.get(dup.Job, jid), {dup.PLAN_KEY: {**plan, "since": old}})
+        await session.commit()
+    ran = await dup.resume_interrupted_resolutions()
+    jobs = [await get_job(original), await get_job(copy)]
+    check("D14-07 nach einem Absturz zu Ende geführt: beide gelöscht, Asset im Papierkorb",
+          ran >= 1 and all(j.status == "deleted" for j in jobs) and await asset_state(asset_id) == "trashed",
+          f"ran={ran} {[j.status for j in jobs]} {await asset_state(asset_id)}")
+
+
+# ──────────────────────────────────────────────────────────────
 # Cleanup
 # ──────────────────────────────────────────────────────────────
 async def cleanup():
@@ -488,7 +568,7 @@ async def main():
     from immich_client import get_immich_config
 
     print("=" * 60)
-    print("  E2E: Immich Duplicate Safety — D6/D7/D9/D10/D11/D12/D13")
+    print("  E2E: Immich Duplicate Safety — D6/D7/D9/D10/D11/D12/D13/D14")
     print("=" * 60)
 
     was_paused = await config_manager.get("pipeline.paused", False)
@@ -503,7 +583,7 @@ async def main():
             print(f"\nImmich: {immich_url}")
             tests = [test_d6_shared_asset_keep, test_d7_shared_asset_batch_clean,
                      test_d9_asset_id_transfer, test_d12_legacy_donor_without_hash,
-                     test_d13_stale_ia02_of_kept_original] + tests
+                     test_d13_stale_ia02_of_kept_original, test_d14_delete_group] + tests
         wanted = [a.lower() for a in sys.argv[1:]]
         if wanted:
             tests = [t for t in tests if any(t.__name__.startswith(f"test_{w}_") for w in wanted)]

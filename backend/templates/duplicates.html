@@ -145,14 +145,16 @@ function dpBusy(button) {
     }
 }
 
-// Forms with data-confirm-* (keep, not a duplicate, re-evaluate) ask first.
+// Forms with data-confirm-* (keep, not a duplicate, re-evaluate, delete the
+// group) ask first; data-confirm-always even when the settings skip it.
 document.addEventListener('submit', async (e) => {
     const form = e.target;
     if (!form.matches('form[data-confirm-text]')) return;
     e.preventDefault();
     if (form.dataset.sending) return;
     const button = e.submitter || form.querySelector('[type=submit]');
-    const yes = await dupConfirm(MA.confirmOptions(form));
+    const options = MA.confirmOptions(form);
+    const yes = await (form.dataset.confirmAlways ? MA.confirm(options) : dupConfirm(options));
     if (!yes) return;
     form.dataset.sending = '1';
     dpBusy(button);

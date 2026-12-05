@@ -37,6 +37,16 @@
             {% if group.is_immich_duplicate %}
             <span class="ui-badge is-violet" title="{{ d.kind_immich_title }}">{{ icon('cloud', 12) }}{{ d.kind_immich }}</span>
             {% endif %}
+            {# Nothing of the group stays: asked every time, whatever the settings say #}
+            <form method="post" action="/api/duplicates/delete-group" class="dp-action-form"
+                  data-confirm-title="{{ d.delete_group_title }}"
+                  data-confirm-text="{{ d.delete_group_text | replace('{n}', group.members | length | string) }}"
+                  data-confirm-ok="{{ d.delete_group_ok }}" data-confirm-danger="1" data-confirm-always="1">
+                <input type="hidden" name="group_key" value="{{ group.original_key }}">
+                {% for member in group.members %}<input type="hidden" name="keys" value="{{ member.debug_key }}">{% endfor %}
+                <button type="submit" class="ui-btn ui-btn-ghost-danger ui-btn-sm"
+                        aria-label="{{ d.delete_group }}: {{ orig.filename }}">{{ icon('trash', 14) }}{{ d.delete_group }}</button>
+            </form>
         </div>
     </div>
 

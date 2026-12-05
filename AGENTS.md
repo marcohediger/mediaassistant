@@ -298,7 +298,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_module_runs.py` | `module_runs`: Schreiben über `runs.py`, Sicht `step_result`, Trigger, Migration aus `step_result` (optional auf Live-Kopie: Indexe, WAL, Dauer) | `docker exec mediaassistant-dev python /app/test_module_runs.py [kopie.db]` |
 | `backend/test_module_rerun.py` | Neu ausführen: Vorschau, Kaskade nach gelesenen Feldern, veraltet, KI nur auf Wunsch, Immich-Modus, Abbruch, Absturz in der Vorbereitung | `docker exec mediaassistant-dev python /app/test_module_rerun.py` |
 | `backend/test_executor.py` | Ausführung nach Abhängigkeiten: Register als einzige Quelle, IA-03 als Seiten-Task, Betriebsmittel-Grenzen, Stopp-Regeln | `docker exec mediaassistant-dev python /app/test_executor.py` |
-| `backend/test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich: geteiltes Asset bei Keep, Übertragung, Review-Fälle, Altbestand ohne Hash (D12), Gruppen-Art nur aus den Duplikat-Beziehungen + „Automatisch bereinigen" (D13); Teile wählbar | `docker exec mediaassistant-dev python /app/test_immich_dedup.py [D6 … D13]` |
+| `backend/test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich: geteiltes Asset bei Keep, Übertragung, Review-Fälle, Altbestand ohne Hash (D12), Gruppen-Art nur aus den Duplikat-Beziehungen + „Automatisch bereinigen" (D13), ganze Gruppe löschen samt Wiederaufnahme (D14); Teile wählbar | `docker exec mediaassistant-dev python /app/test_immich_dedup.py [D6 … D14]` |
 | `backend/test_ia04_convert.py` | IA-04 ohne ImageMagick: GIF (erstes Bild) und HEIC-Ausweichweg über Pillow, mit fehlschlagendem `heif-convert` im `PATH` | `docker exec mediaassistant-dev python /app/test_ia04_convert.py` |
 | `backend/test_tag_merge.py` | Werkzeuge „Schreibweisen zusammenführen" (`tag_spelling.py`) und „Leere Tags löschen" gegen echtes Immich und die echte KI: gleiche Buchstaben, Umlaut-Fälle (Bar/Bär getrennt, Gluhwein/Glühwein zusammen), Reparatur aus Beschreibung und durch die KI, Übersetzung in die Sprache der Inhalte, Richtung (→ ✕ ←) und gemerkte Ausnahmen, Umlaut-Ziel nach Anzahl Bilder (Krane/Kräne), Nachkontrolle in Immich, leere Tags samt Altersgrenze und Nachzählen, Sprache der Inhalte (L: ss-Regeln, Deutsch → Englisch), flache Ortsnamen in den Ortsbaum (P: Immich und Sidecars, genauerer Ort bleibt), Löschen eines schon gelöschten Tags (D: Immich 3 antwortet 400, verspätete Antwort beim Zusammenführen); Teile wählbar | `docker exec mediaassistant-dev python /app/test_tag_merge.py [K S A R E L P D]` |
 | `backend/test_content_language.py` | Sprache der Inhalte (`content_language.py`): Sprachtabelle, Prompt-Platzhalter, Fingerabdrücke (Standardsprache ändert nichts), Namen der Gruppen und Ordner, Geocoding gegen echtes Nominatim; Teile wählbar | `docker exec mediaassistant-dev python /app/test_content_language.py [T P F G O]` |
@@ -398,6 +398,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-33: Ortsname in den Ortsbaum** | Pipeline-Foto mit flachem Ortsnamen → „Schreibweisen zusammenführen“ → das Bild trägt den Ast, das flache Tag ist weg |
 | **US-34: Verwaiste zurückholen** | Echter Upload, Zustand von Live nachgestellt (Ziel leer, automatisch verwaist) → „Verwaiste aufräumen“ → Job wieder `done`, Ziel nachgetragen |
 | **US-35: Kaputte Tags ohne Lösung** | Eines von Hand berichtigt (→), beim anderen die Bilder neu getaggt (↻): Auftrag „Neu ausführen“, Tag nur beim Bild mit Job entfernt, IA-05 neu |
+| **US-36: Duplikat-Gruppe ganz löschen** | Drei gleiche Dateien → „Alle löschen“ → gewachsene Gruppe abgelehnt, sonst alle Jobs `deleted`, Bild im Papierkorb von Immich, Kopien im Papierkorb des Sets, Gruppe weg von der Seite |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -891,6 +892,11 @@ behalten" und Batch-Clean gleich, in fester Reihenfolge (R-04, R-09, R-10a):
 Stürzt die App dazwischen ab, bleiben die Mitglieder `resolving` mit ihrem
 Plan; `resume_interrupted_resolutions()` (Start und Duplikat-Seite) führt
 ihn erneut aus — jeder Schritt darf zweimal laufen.
+
+**Ganze Gruppe löschen** (`_delete_group`, Knopf „Alle löschen“, ab 3.8.3):
+gleiches Beanspruchen ohne behaltenes Mitglied, Plan mit `action: "delete"`,
+jedes Mitglied wie ein Spender über `_retire_donor`. Die Seite schickt die
+angezeigten Mitglieder mit; weicht die Gruppe davon ab, wird nichts gelöscht.
 
 ### Vollständiger Daten-Merge (`_merge`)
 

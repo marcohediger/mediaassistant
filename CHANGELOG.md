@@ -1,5 +1,32 @@
 # Changelog
 
+## v3.8.3 — 2026-12-05
+
+### UI: Eine Duplikat-Gruppe ganz löschen
+
+Bisher blieb bei jeder Duplikat-Gruppe eine Datei übrig: „Behalten“ und
+„Automatisch bereinigen“ wählen immer eine aus. Sind alle Dateien einer
+Gruppe unerwünscht, musste man eine behalten und sie danach auf ihrer
+Job-Seite löschen. Jetzt hat jede Gruppe im Kopf den Knopf „Alle löschen“.
+
+Alle Dateien der Gruppe kommen in den Papierkorb: lokale Dateien in den
+Papierkorb des Sets, das Bild in Immich in den Papierkorb von Immich, nie
+endgültig. Die Jobs bleiben mit Status `deleted` erhalten. Ein Bild, das ein
+Job ausserhalb der Gruppe verwendet, bleibt, und die Meldung nennt diesen
+Job. Hat die Gruppe inzwischen eine Datei mehr als auf der Seite angezeigt,
+wird nichts gelöscht. Die Rückfrage kommt immer, auch wenn die Rückfragen
+der Duplikat-Seite in den Einstellungen ausgeschaltet sind.
+
+Das Löschen beansprucht die Gruppe wie „Behalten“ (Status `resolving`, Plan
+im Job). Stürzt die App mittendrin ab, führt der nächste Start das Löschen
+zu Ende.
+
+Getestet: E2E US-36 (drei gleiche Dateien, Gruppe gewachsen → abgelehnt,
+alle drei gelöscht, Bild im Papierkorb von Immich, Kopien im Papierkorb des
+Sets, Gruppe weg von der Seite) und `test_immich_dedup.py D14` gegen echtes
+Immich (geteiltes Asset nur einmal in den Papierkorb, Asset eines Jobs
+ausserhalb bleibt, Wiederaufnahme nach einem Absturz).
+
 ## v3.8.2 — 2026-11-03
 
 ### Fix: Ein Tag, das Immich schon gelöscht hat, gilt als gelöscht
