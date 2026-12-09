@@ -35,6 +35,7 @@ Stories:
   US-37: Datenbank ausgelastet → Job wartet, Pipeline pausiert, kein Fehler
   US-38: Datei eines Fehler-Jobs neu eingelesen → kein Duplikat des Fehler-Jobs
   US-39: Duplikat-Gruppe mit Original ohne Datei → Empfehlung und Bereinigen nur mit Datei
+  US-40: Knöpfe im Hintergrund: Antwort sofort, eine Aktion nach der anderen, doppelter Klick abgelehnt
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -2695,13 +2696,11 @@ async def test_us35_damaged_tags():
 
 
 async def ma_form(path, fields):
-    """A form post as the page sends it: (status, the notice of the redirect)."""
-    import httpx
-    from urllib.parse import parse_qs, urlparse
-    async with httpx.AsyncClient(timeout=120, follow_redirects=False) as c:
-        r = await c.post(f"{MA_URL}{path}", data=fields)
-    query = parse_qs(urlparse(r.headers.get("location", "")).query)
-    return r.status_code, {k: v[0] for k, v in query.items()}
+    """A form post as the page sends it: (status, the notice) — of the
+    redirect when nothing was started, else of the action it started in the
+    background once that is done (user_actions)."""
+    from test_support.actions import post_form
+    return await post_form(path, fields, base=MA_URL)
 
 
 async def test_us36_delete_group():
@@ -3084,6 +3083,120 @@ async def test_us39_recommend_only_with_file():
               f"{code} {params} kept={kept.status} {kept.target_path} A={gone.status}")
         res = await check_no_file_lost([kept_id])
         check("US39-04 Invariante: keine Datei verloren", res.ok, res.summary())
+
+
+# ══════════════════════════════════════════════════════════════
+# US-40: buttons in the background
+# ══════════════════════════════════════════════════════════════
+async def test_us40_buttons_in_background():
+    """US-40: buttons whose work takes longer than a click run in the
+    background, one action after the other (user_actions.py). Live
+    2026-12-09: nine video groups kept within a minute ran inside their
+    requests, side by side, and took 16–91 s each; the reverse proxy gave up
+    after 60 s and the page looked as if the app had crashed. Now the page's
+    fetch is answered at once, the groups are listed as in progress, a second
+    click on a group in progress is refused, and the work runs one action at
+    a time — "Behalten" of two groups and deleting a job on its page, in one
+    queue."""
+    print("\n-- US-40: Knöpfe im Hintergrund --")
+    import httpx
+    import fileops
+    from database import async_session
+    from immich_client import get_asset_state
+    from models import SystemLog
+    from sqlalchemy import select
+    from test_support.actions import seq, wait_actions
+
+    groups = []
+    for tag in "ab":
+        paths = [f"{INBOX}/__e2e_us40{tag}{i}_{TS}.jpg" for i in (1, 2)]
+        make_unique_jpg(paths[0])
+        shutil.copy2(paths[0], paths[1])
+        CLEANUP_FILES.extend(paths)
+        first = await get_job(await create_and_run_job(os.path.basename(paths[0]), paths[0], use_immich=True))
+        if first.immich_asset_id:
+            CLEANUP_ASSETS.append(first.immich_asset_id)
+        second = await get_job(await create_and_run_job(os.path.basename(paths[1]), paths[1], use_immich=True))
+        groups.append((first, second))
+    lone_path = f"{INBOX}/__e2e_us40c_{TS}.jpg"
+    make_unique_jpg(lone_path)
+    CLEANUP_FILES.append(lone_path)
+    lone = await get_job(await create_and_run_job(os.path.basename(lone_path), lone_path, use_immich=False))
+    CLEANUP_FILES.append(lone.target_path or "")
+    check("US40-01 Vorbereitung: zwei Gruppen (Original in Immich, Kopie als Duplikat), ein abgelegter Job",
+          all(f.status == "done" and f.immich_asset_id and s.status == "duplicate" for f, s in groups)
+          and lone.status == "done" and os.path.isfile(lone.target_path or ""),
+          f"{[(f.status, s.status) for f, s in groups]} lone={lone.status}")
+
+    since_id = await _last_log_id()
+    before = await seq(MA_URL)
+    fetch = {"Accept": "application/json"}
+    async with httpx.AsyncClient(timeout=60) as c:
+        answers = []
+        for first, _second in groups:
+            r = await c.post(f"{MA_URL}/api/duplicates/keep", headers=fetch,
+                             data={"keep_key": first.debug_key, "group_key": first.debug_key})
+            answers.append(r.json())
+        again = (await c.post(f"{MA_URL}/api/duplicates/keep", headers=fetch, data={
+            "keep_key": groups[1][0].debug_key, "group_key": groups[1][0].debug_key})).json()
+        deleting = (await c.post(f"{MA_URL}/api/job/{lone.debug_key}/delete", headers=fetch)).json()
+        work = (await c.get(f"{MA_URL}/api/duplicates/work")).json()
+        page = (await c.get(f"{MA_URL}/duplicates")).text
+    ids = [a.get("action", {}).get("id") for a in answers]
+    check("US40-02 beide „Behalten“ sofort beantwortet, die Arbeit läuft im Hintergrund",
+          all(a.get("ok") and a.get("action") for a in answers) and deleting.get("ok") and deleting.get("action"),
+          f"{answers} {deleting}")
+    check("US40-03 zweiter Klick auf die Gruppe in Arbeit: abgelehnt, nichts gestartet",
+          not again.get("ok") and not again.get("action") and (again.get("notice") or {}).get("code") == "keep_busy",
+          f"{again}")
+    listed = {a["id"]: a for a in work.get("pending", [])}
+    check("US40-04 die Seite führt die Gruppe in Arbeit auf (Liste „In Bearbeitung“, Platz in der Reihe)",
+          ids[1] in listed and listed[ids[1]]["state"] in ("waiting", "running")
+          and listed[ids[1]]["name"] == groups[1][0].filename and ids[1] in page,
+          f"{[(a['name'], a['state'], a.get('position')) for a in work.get('pending', [])]}")
+
+    finished = await wait_actions(before, base=MA_URL)
+    mine = {f["id"]: f for f in finished if f["id"] in ids + [deleting["action"]["id"]]}
+    check("US40-05 alle drei Aktionen fertig, ohne Fehler und ohne Hinweis",
+          len(mine) == 3 and all(not f.get("failed") and not f.get("notice") for f in mine.values()),
+          f"{[(f['action'], f.get('failed'), f.get('notice')) for f in mine.values()]}")
+
+    async with async_session() as s:
+        logs = (await s.execute(select(SystemLog.id, SystemLog.message, SystemLog.detail).where(
+            SystemLog.id > since_id).order_by(SystemLog.id))).all()
+
+    def first_id(text, detail=""):
+        return next((i for i, m, d in logs if text in m and detail in (d or "")), None)
+
+    a_start = first_id("Start Duplikat-Auflösung", f"behalten={groups[0][0].debug_key}")
+    a_end = first_id(f"kept={groups[0][0].debug_key}")
+    b_start = first_id("Start Duplikat-Auflösung", f"behalten={groups[1][0].debug_key}")
+    b_end = first_id(f"kept={groups[1][0].debug_key}")
+    d_start = first_id(f"{lone.debug_key} Job wird gelöscht")
+    check("US40-06 eine Aktion nach der anderen: Gruppe 1, dann Gruppe 2, dann das Löschen",
+          None not in (a_start, a_end, b_start, b_end, d_start) and a_start < a_end < b_start < b_end < d_start,
+          f"{a_start} {a_end} {b_start} {b_end} {d_start}")
+
+    now = [(await get_job(f.id), await get_job(s.id)) for f, s in groups]
+    states = [await get_asset_state(f.immich_asset_id) for f, _s in groups]
+    check("US40-07 Ergebnis wie bisher: Original behalten, Bild in Immich, Kopie gelöscht",
+          all(f.status == "done" and s.status == "deleted" for f, s in now) and states == ["present", "present"],
+          f"{[(f.status, s.status) for f, s in now]} {states}")
+    lone_now = await get_job(lone.id)
+    trashed = [c for c in await fileops.copies(lone.id, states=("trashed",)) if c.kind != "immich"]
+    check("US40-08 Job gelöscht, seine Datei im Papierkorb des Sets",
+          lone_now.status == "deleted" and trashed and not os.path.exists(lone.target_path),
+          f"{lone_now.status} {[(c.kind, c.state) for c in trashed]}")
+    check("US40-09 die Gruppen sind nicht mehr auf der Seite",
+          not ({f.debug_key for f, _s in groups} & await _duplicate_page_keys()))
+
+
+async def _last_log_id():
+    from database import async_session
+    from models import SystemLog
+    from sqlalchemy import func, select
+    async with async_session() as s:
+        return (await s.execute(select(func.max(SystemLog.id)))).scalar() or 0
 
 
 async def test_us24_immich_down():
@@ -3617,6 +3730,7 @@ async def main():
         test_us37_database_busy,
         test_us38_reread_file_of_error_job,
         test_us39_recommend_only_with_file,
+        test_us40_buttons_in_background,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

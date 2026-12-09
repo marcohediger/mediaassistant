@@ -1,0 +1,12 @@
+{# What runs in the background on this page (user_actions.py): filled and
+   polled by MA.work.watch() in app.js, hidden while nothing runs. Import
+   "with context" (needs t). #}
+{% macro work_panel(id) -%}
+<div class="ui-card ui-work" id="{{ id }}" hidden>
+    <div class="ui-card-body">
+        <p class="ui-work-title"><svg class="ui-i ui-spin" width="16" height="16" aria-hidden="true" focusable="false"><use href="#ui-i-loader"/></svg><strong>{{ t.common.work.title }}</strong><span class="ui-count ui-work-count">0</span></p>
+        <ul class="ui-work-list" aria-live="polite"></ul>
+    </div>
+</div>
+<div class="ui-stack ui-stack-sm ui-work-notices" id="{{ id }}-notices"></div>
+{%- endmacro %}

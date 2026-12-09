@@ -41,6 +41,8 @@ import time
 sys.path.insert(0, "/app")
 os.environ.setdefault("DATABASE_PATH", "/app/data/mediaassistant.db")
 
+from test_support.actions import seq as actions_seq, wait_actions  # noqa: E402
+
 APP = "http://localhost:8000"
 PASS, FAIL = [], []
 TS = int(time.time())
@@ -291,6 +293,7 @@ async def test_retry_message(ctx):
 
     exact_id, exact_key = await duplicate_error_job(orig_key, asset_id)
     r = await http("POST", f"/api/job/{exact_key}/retry")
+    await wait_actions()  # retry prepares the file in the background (user_actions)
     job = await get_job(exact_id)
     msg = job.error_message or ""
     check("M-01 Retry abgelehnt, Job bleibt Fehler", r.status_code in (200, 303) and job.status == "error",
@@ -303,6 +306,7 @@ async def test_retry_message(ctx):
 
     similar_id, similar_key = await duplicate_error_job(orig_key, asset_id, match_type="similar")
     await http("POST", f"/api/job/{similar_key}/retry")
+    await wait_actions()  # retry prepares the file in the background (user_actions)
     msg = (await get_job(similar_id)).error_message or ""
     check("M-04 Ähnliches Duplikat: Meldung nennt das Original, die eigene Datei fehlt",
           "Kein eigenes Exemplar" in msg and orig_key in msg and "ähnliches Bild" in msg
@@ -315,6 +319,7 @@ async def test_retry_message(ctx):
     _, gone_key = await original_job(gone)
     lost_id, lost_key = await duplicate_error_job(gone_key, gone)
     await http("POST", f"/api/job/{lost_key}/retry")
+    await wait_actions()  # retry prepares the file in the background (user_actions)
     msg = (await get_job(lost_id)).error_message or ""
     check("M-05 Original ohne geprüftes Exemplar: keine Entwarnung, bisherige Meldung",
           "Kein geprüftes Exemplar" in msg and "nichts verloren" not in msg, msg[:300])
@@ -329,6 +334,7 @@ async def test_retry_message(ctx):
     _, unhashed_key = await original_job(asset_id, original_path=work)
     other_id, other_key = await duplicate_error_job(unhashed_key, asset_id)
     await http("POST", f"/api/job/{other_key}/retry")
+    await wait_actions()  # retry prepares the file in the background (user_actions)
     msg = (await get_job(other_id)).error_message or ""
     check("M-07 Original mit nicht prüfbarer lokaler Datei: sein Immich-Asset zählt",
           unhashed_key in msg and "in Immich" in msg and "nichts verloren" in msg, msg[:300])
@@ -431,10 +437,7 @@ async def test_kept_in_trash(ctx):
     clicked "Behalten" on it. Refused correctly, but the message read "nicht
     auffindbar … <asset>: trashed". It has to say where the picture is and
     what to do; after a restore in Immich the same click has to work."""
-    import html
     import json
-    import re
-    from urllib.parse import parse_qs, urlparse
     import fileops
     from immich_client import ASSET_PRESENT, ASSET_TRASHED, restore_asset, trash_asset
 
@@ -453,18 +456,24 @@ async def test_kept_in_trash(ctx):
         raise Precondition(f"Asset {asset_id} nicht im Papierkorb")
 
     async def keep():
-        r = await http("POST", "/api/duplicates/keep", data={"keep_key": kept_key, "group_key": kept_key})
-        loc = r.headers.get("location", "")
-        return r, {k: v[0] for k, v in parse_qs(urlparse(loc).query).items()}, loc
+        """"Behalten" as the page sends it: the group is claimed, the rest
+        runs in the background (user_actions); (response, the finished
+        action's notice, its text)."""
+        before = await actions_seq()
+        r = await http("POST", "/api/duplicates/keep", data={"keep_key": kept_key, "group_key": kept_key},
+                       headers={"Accept": "application/json"})
+        notice = (r.json() or {}).get("notice")
+        if r.json().get("action"):
+            done = [f for f in await wait_actions(before) if f["id"] == r.json()["action"]["id"]]
+            notice = done[0].get("notice") if done else {"code": "lost", "tone": "error", "text": ""}
+        q = {"msg": notice["code"], **(notice.get("params") or {})} if notice else {}
+        return r, q, (notice or {}).get("text", "")
 
-    r, q, loc = await keep()
+    r, q, shown = await keep()
     check("T-01 Behalten abgelehnt mit eigenem Hinweis «im Immich-Papierkorb» (keep_kept_trashed)",
-          r.status_code == 303 and q.get("msg") == "keep_kept_trashed", f"HTTP {r.status_code} → {loc[:200]}")
+          r.status_code == 200 and q.get("msg") == "keep_kept_trashed", f"HTTP {r.status_code} → {q}")
     texts = [json.load(open(f"/app/i18n/{lang}.json", encoding="utf-8"))["duplicates"].get("msg_keep_kept_trashed", "")
              for lang in ("de", "en")]
-    page = (await http("GET", loc)).text if loc else ""
-    shown = re.search(r'<p class="ui-alert-text">(.*?)</p>', page, re.S)
-    shown = html.unescape(shown.group(1)).strip() if shown else ""
     check("T-02 Die Seite zeigt den Hinweis: Papierkorb, wiederherstellen oder anderes Bild behalten",
           all(texts) and shown in [t.replace("{name}", q.get("name", "")) for t in texts]
           and "Immich-Papierkorb" in texts[0] and "wieder her" in texts[0], shown[:160] or "kein Hinweis")
@@ -480,11 +489,11 @@ async def test_kept_in_trash(ctx):
     await restore_asset(asset_id)
     if await asset_state(asset_id) != ASSET_PRESENT:
         raise Precondition(f"Asset {asset_id} nicht wiederhergestellt")
-    r, q, loc = await keep()
+    r, q, shown = await keep()
     kept, donor = await get_job(kept_id), await get_job(donor_id)
-    check("T-05 Nach Wiederherstellen in Immich: Behalten klappt", r.status_code == 303 and "msg" not in q
+    check("T-05 Nach Wiederherstellen in Immich: Behalten klappt", r.status_code == 200 and "msg" not in q
           and kept.status == "done" and donor.status == "deleted",
-          f"→ {loc[:200]} kept={kept.status} donor={donor.status}")
+          f"→ {q} kept={kept.status} donor={donor.status}")
     check("T-06 Asset bleibt, Spender-Datei im Papierkorb statt gelöscht",
           await asset_state(asset_id) == ASSET_PRESENT and not os.path.exists(donor_file)
           and any(c.state == "trashed" and c.trash_location and os.path.isfile(c.trash_location)

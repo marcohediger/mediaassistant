@@ -388,7 +388,7 @@
     "msg_keep_dry_run": "{name} wurde nicht behalten: Testlauf-Dateien ({detail}) werden nicht aufgelöst. Es wurde nichts gelöscht.",
     "msg_keep_kept_status": "{name} kann nicht behalten werden (Status: {detail}). Es wurde nichts gelöscht.",
     "msg_keep_kept_missing": "{name} wurde nicht behalten: Die Datei ist nicht auffindbar oder ihr Inhalt lässt sich gerade nicht prüfen. Es wurde nichts gelöscht. ({detail})",
-    "msg_keep_failed": "Die Auflösung von {name} wurde unterbrochen: {detail}. Sie wird fortgesetzt, wenn diese Seite nach mehr als 10 Minuten wieder geöffnet wird.",
+    "msg_keep_failed": "Die Auflösung von {name} wurde unterbrochen: {detail}. Sie wird fortgesetzt, sobald sie 10 Minuten alt ist und diese Seite offen ist oder die App neu startet.",
     "msg_keep_partial": "{name} wurde behalten, aber nicht alles liess sich aufräumen: {detail}",
     "msg_not_dup_status": "{name} ist kein offenes Duplikat mehr (Status: {detail}). Es wurde nichts geändert.",
     "msg_not_dup_missing": "{name} wurde nicht neu eingereiht: Die Datei ist nirgends auffindbar (weder lokal noch in Immich). Sie bleibt als Duplikat sichtbar.",
@@ -755,7 +755,10 @@
     "msg_classify_missing": "{name} wurde nicht abgelegt: Die Datei des Jobs ist nicht auffindbar ({detail}). Der Job steht jetzt auf Fehler.",
     "msg_classify_archive_failed": "{name} wurde nicht abgelegt: Archivieren in Immich fehlgeschlagen ({detail}).",
     "msg_classify_failed": "{name} wurde nicht abgelegt: {detail}",
-    "msg_batch_partial": "{n} Dateien wurden nicht abgelegt: {detail}"
+    "msg_batch_partial": "{n} Dateien wurden nicht abgelegt: {detail}",
+    "msg_busy": "{name} wird gerade bearbeitet. Warte, bis die laufende Aktion fertig ist.",
+    "msg_gone": "{name} ist nicht mehr in der Review-Liste. Es wurde nichts geändert.",
+    "batch_name": "{n} Dateien"
   },
   "dryrun": {
     "title": "Dry-Run Report",
@@ -781,7 +784,34 @@
     "copy_name": "Dateiname kopieren",
     "copy_path": "Pfad kopieren",
     "copied": "Kopiert",
-    "copy_failed": "Kopieren nicht möglich"
+    "copy_failed": "Kopieren nicht möglich",
+    "work": {
+      "title": "In Bearbeitung",
+      "waiting": "wartet, {n}. in der Reihe",
+      "queued": "wartet",
+      "running": "läuft",
+      "progress": "{done} von {total}",
+      "interrupted": "unterbrochen, wird fortgesetzt",
+      "failed": "{name}: Die Aktion wurde abgebrochen ({detail}). Mehr dazu im Systemlog.",
+      "lost": "Eine Aktion dieser Seite ist nicht mehr in der Liste, die App wurde vermutlich neu gestartet. Lade die Seite neu, um den aktuellen Stand zu sehen.",
+      "busy": "Läuft im Hintergrund …",
+      "reload": "Neu laden",
+      "send_failed": "Die Aktion konnte nicht gestartet werden: {detail}",
+      "actions": {
+        "keep": "Behalten",
+        "batch_keep": "Automatisch bereinigen",
+        "not_duplicate": "Kein Duplikat",
+        "delete_duplicate": "Duplikat löschen",
+        "delete_group": "Alle löschen",
+        "classify": "Einordnen",
+        "classify_all": "Alle einordnen",
+        "review_delete": "Löschen",
+        "retry": "Retry",
+        "job_delete": "Job löschen",
+        "restore": "Wiederherstellen",
+        "check_models": "Modelle prüfen"
+      }
+    }
   },
   "tools": {
     "title": "Werkzeuge",

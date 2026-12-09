@@ -26,6 +26,9 @@
     {% endif %}
 </div>
 
+{% from "_work.html" import work_panel with context %}
+{{ work_panel('rv-work') }}
+
 <div class="ui-stack">
 {% if notice %}
 {% set ntext = (r['msg_' ~ notice.code] or r.msg_generic) | replace('{name}', notice.name) | replace('{detail}', notice.detail) | replace('{n}', notice.n) %}
@@ -38,7 +41,7 @@
 <div class="rv-list">
 {% for item in items %}
 {% set size_label = ((item.file_size_kb / 1024) | round(1) ~ ' MB') if item.file_size_kb >= 1024 else (item.file_size_kb ~ ' KB') %}
-<article class="ui-media rv-item" aria-labelledby="rv-t-{{ item.job_id }}">
+<article class="ui-media rv-item" aria-labelledby="rv-t-{{ item.job_id }}" data-key="{{ item.debug_key }}">
     {% if item.immich_asset_id %}
     <button type="button" class="ui-media-thumb rv-thumb lightbox-trigger" data-fullsize="/api/original/immich/{{ item.immich_asset_id }}"
             aria-label="{{ r.preview | replace('{name}', item.filename) }}">
@@ -131,15 +134,51 @@
 <template id="rv-no-preview"><span class="ui-thumb-placeholder">{{ icon('image', 22) }}{{ r.no_preview }}</span></template>
 
 <script>
-// A form is sent once; its item is locked meanwhile so a second click cannot
-// classify the same file twice.
-function rvSend(form, button) {
-    form.dataset.sending = '1';
-    const item = form.closest('.rv-item');
-    if (item) item.setAttribute('aria-busy', 'true');
-    if (button) button.setAttribute('aria-busy', 'true');
-    form.submit();
+// Classify, delete and "file all" run in the background, one after the
+// other (user_actions.py): the item stays on the page, dimmed, until its
+// action is done; a file that was filed or deleted then leaves the list.
+const RV_WORK = {{ work | tojson }};
+let rvWork = null;
+
+function rvItems(keys) {
+    return keys.map((k) => document.querySelector('.rv-item[data-key="' + CSS.escape(k) + '"]')).filter(Boolean);
 }
+
+function rvMark(items, actionId) {
+    items.forEach((item) => {
+        item.setAttribute('aria-busy', 'true');
+        item.dataset.action = actionId;
+    });
+}
+
+function rvUnmark(item) {
+    item.removeAttribute('aria-busy');
+    delete item.dataset.action;
+    item.querySelectorAll('form[data-sending]').forEach((f) => { delete f.dataset.sending; });
+    item.querySelectorAll('[aria-busy="true"]').forEach((b) => b.removeAttribute('aria-busy'));
+}
+
+// A finished action: its items leave the list unless nothing was done; what
+// was refused or failed says the notice above. "File all" reloads the page.
+function rvFinished(entry) {
+    if (entry.action === 'classify_all') { window.location.reload(); return; }
+    const failed = entry.failed || (entry.notice && entry.notice.tone === 'error');
+    rvItems(entry.keys).forEach((item) => {
+        if (failed) rvUnmark(item);
+        else item.remove();
+    });
+    if (!document.querySelector('.rv-item')) window.location.reload();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    rvWork = MA.work.watch({
+        url: '/api/actions?page=review', seq: RV_WORK.seq, pending: RV_WORK.pending,
+        panel: document.getElementById('rv-work'), notices: document.getElementById('rv-work-notices'),
+        finished: rvFinished,
+    });
+    // Items an action is already working on (page opened meanwhile)
+    RV_WORK.pending.forEach((a) => rvMark(rvItems(a.keys), a.id));
+});
 
 document.addEventListener('submit', async (e) => {
     const form = e.target;
@@ -149,7 +188,25 @@ document.addEventListener('submit', async (e) => {
     const button = e.submitter || form.querySelector('[type=submit]');
     // Delete and "file all" always ask (popup in app.js), whatever the settings say
     if (form.dataset.confirmText && !await MA.confirm(MA.confirmOptions(form))) return;
-    rvSend(form, button);
+    form.dataset.sending = '1';
+    if (button) button.setAttribute('aria-busy', 'true');
+    const item = form.closest('.rv-item');
+    if (item) item.setAttribute('aria-busy', 'true');
+    let answer;
+    try {
+        answer = await MA.work.send(form);
+    } catch (err) {
+        answer = {ok: false, notice: {tone: 'error', text: MA.work.text(MA.work.strings().send_failed, {detail: err.message})}};
+    }
+    if (answer.notice) rvWork.notice(answer.notice.tone, answer.notice.text);
+    if (!answer.ok) {
+        delete form.dataset.sending;
+        if (button) button.removeAttribute('aria-busy');
+        if (item) item.removeAttribute('aria-busy');
+        return;
+    }
+    rvMark(rvItems(answer.action.keys), answer.action.id);
+    rvWork.add(answer.action);
 });
 
 // Thumbnails that fail to load get a placeholder instead of a broken image

@@ -256,8 +256,14 @@
     setText(f.status, null, check ? (T.ai_models_checking || "Prüfe Modelle …")
                                   : (T.ai_models_loading || "Lade Modelle …"), true);
     // The key typed in the field, else the stored one of this backend (server side).
-    const d = await api("POST", "/settings/ai-models",
-                        {url: url, api_key: f.key.value.trim(), backend: editing.id, check: !!check});
+    let d = await api("POST", "/settings/ai-models",
+                      {url: url, api_key: f.key.value.trim(), backend: editing.id, check: !!check});
+    if (d.action) {
+      // The check runs in the background (user_actions): wait for its result
+      const done = await MA.work.result(d.action.id);
+      d = done && done.notice && done.notice.result ? done.notice.result
+        : {ok: false, models: [], detail: done && done.failed ? done.failed : MA.work.strings().lost};
+    }
     if (req !== modelsReq) return null;  // a newer URL is already being asked
     models = d.models || [];
     unchecked = d.unchecked || [];

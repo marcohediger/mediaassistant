@@ -25,10 +25,11 @@ from sqlalchemy import select
 
 import fileops
 import job_view
+import user_actions
 from config import config_manager
 from database import async_session
 from i18n import DEFAULT_LANGUAGE, load_lang
-from models import Job
+from models import FileCopy, Job
 from system_logger import log_error, log_info, log_warning
 from template_engine import render, templates
 
@@ -135,21 +136,33 @@ async def modules_of(keys: str = ""):
 
 @router.post("/api/history/copies/{copy_id}/restore")
 async def restore_copy(copy_id: int):
-    """Bring one trashed copy back. fileops logs before and after and refuses
-    what its rules forbid; a refusal is answered with 409 and its reason."""
-    try:
-        result = await fileops.restore(copy_id, actor="user:restore")
-    except fileops.FileOpRefused as exc:
-        return JSONResponse({"ok": False, "refused": True, "error": str(exc)}, status_code=409)
-    except fileops.FileOpError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
-    except Exception as exc:
-        logger.exception("restore of copy %s failed", copy_id)
-        await log_error(LOG_SOURCE, f"Wiederherstellen von Exemplar #{copy_id} fehlgeschlagen",
-                        f"{type(exc).__name__}: {exc}")
-        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
-    return {"ok": True, "location": result.location, "identical": result.identical,
-            "notes": list(result.notes or [])}
+    """Bring one trashed copy back, in the background (user_actions; the
+    page waits for the action). fileops logs before and after and refuses
+    what its rules forbid; the finished action says what came of it."""
+    async with async_session() as session:
+        row = await session.get(FileCopy, copy_id)
+        job = await session.get(Job, row.job_id) if row and row.job_id else None
+    if row is None:
+        return JSONResponse({"ok": False, "error": f"Exemplar #{copy_id} nicht gefunden"}, status_code=404)
+
+    async def work():
+        try:
+            result = await fileops.restore(copy_id, actor="user:restore")
+        except fileops.FileOpRefused as exc:
+            return {"tone": "error", "refused": True, "error": str(exc)}
+        except fileops.FileOpError as exc:
+            return {"tone": "error", "error": str(exc)}
+        except Exception as exc:
+            logger.exception("restore of copy %s failed", copy_id)
+            await log_error(LOG_SOURCE, f"Wiederherstellen von Exemplar #{copy_id} fehlgeschlagen",
+                            f"{type(exc).__name__}: {exc}")
+            return {"tone": "error", "error": f"{type(exc).__name__}: {exc}"}
+        return {"tone": "success", "location": result.location, "identical": result.identical,
+                "notes": list(result.notes or [])}
+
+    name = os.path.basename(row.location or "") or f"#{copy_id}"
+    action = user_actions.new("history", "restore", name, [job.debug_key] if job else [])
+    return {"ok": True, "action": user_actions.start(action, work)}
 
 
 # ---------------------------------------------------------------------------

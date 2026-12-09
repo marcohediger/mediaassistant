@@ -153,7 +153,9 @@ async def log_detail(request: Request, debug_key: str):
                               referer=request.headers.get("referer"), host=request.headers.get("host"),
                               list_params=request.query_params, t=t)
 
-    return await render(request, "log_detail.html", {"job": job, "back": back, "back_url": back["url"]})
+    import user_actions
+    return await render(request, "log_detail.html", {"job": job, "back": back, "back_url": back["url"],
+                                                     "work": user_actions.status(key=job.debug_key)})
 
 
 async def _dryrun_report() -> dict:

@@ -11,7 +11,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import NamedTuple
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -20,6 +19,7 @@ from sqlalchemy import or_, select, update
 import fileops
 import runs
 import tag_groups
+import user_actions
 from config import config_manager
 from database import async_session
 from file_operations import (
@@ -198,9 +198,10 @@ async def _keep_choice(jobs):
     return max(with_file or jobs, key=_quality_score)
 
 
-async def _build_member(job, session, *, prefetched_info: dict | None = None) -> dict:
-    """Build a member dict for a single job — all info read directly from the file."""
-    filepath = await resolve_filepath(job)
+async def _build_member(job, session, *, prefetched_info: dict | None = None, filepath=None) -> dict:
+    """Build a member dict for a single job — all info read directly from the file.
+    `filepath`: resolve_filepath(job) when the caller has it already."""
+    filepath = filepath or await resolve_filepath(job)
     dup_info = (job.step_result or {}).get("IA-02", {})
     # is_original is determined later in _build_group_detail by
     # comparing job IDs — the oldest job (lowest ID) in the group is
@@ -434,11 +435,12 @@ async def _build_group_detail(member_keys: list[str], jobs_by_key: dict) -> list
     # Collect local file paths for batch exiftool
     local_files = {}
     immich_jobs = {}
+    paths = {}
     for key in member_keys:
         job = jobs_by_key.get(key)
         if not job:
             continue
-        filepath = await resolve_filepath(job)
+        filepath = paths[key] = await resolve_filepath(job)
         asset_id = job.immich_asset_id or ""
         target = job.target_path or ""
         if target.startswith("immich:"):
@@ -481,7 +483,7 @@ async def _build_group_detail(member_keys: list[str], jobs_by_key: dict) -> list
                 prefetched = batch_info.get(local_files[key])
             elif key in immich_info:
                 prefetched = immich_info[key]
-            members.append(await _build_member(job, session, prefetched_info=prefetched))
+            members.append(await _build_member(job, session, prefetched_info=prefetched, filepath=paths.get(key)))
 
     # Mark the member that is already in the target (not duplicate) as original.
     # Fallback: oldest job if all are duplicates.
@@ -547,8 +549,8 @@ async def api_duplicate_groups(request: Request):
     page_groups = group_index[start:start + per_page]
 
     groups = []
-    for g in page_groups:
-        members = await _build_group_detail(g["member_keys"], jobs_by_key)
+    details = await asyncio.gather(*(_build_group_detail(g["member_keys"], jobs_by_key) for g in page_groups))
+    for g, members in zip(page_groups, details):
         if len(members) < 2:
             continue
         groups.append({
@@ -644,8 +646,9 @@ async def duplicates_page(request: Request):
     page_groups = group_index[start:start + per_page]
 
     groups = []
-    for g in page_groups:
-        members = await _build_group_detail(g["member_keys"], jobs_by_key)
+    # The groups of a page side by side: each waits for exiftool or Immich.
+    details = await asyncio.gather(*(_build_group_detail(g["member_keys"], jobs_by_key) for g in page_groups))
+    for g, members in zip(page_groups, details):
         if len(members) < 2:
             continue
         _annotate_for_display(members)
@@ -678,6 +681,7 @@ async def duplicates_page(request: Request):
         "per_page": per_page,
         "page_numbers": page_numbers,
         "notice": _notice(request),
+        "work": await _work_status(),
     })
 
 
@@ -1421,12 +1425,24 @@ async def _resolve_duplicate_group(best, member_jobs, *, source: str = "review",
                                    user_kept: bool = False, resume: dict | None = None) -> Resolution:
     """Resolve a duplicate group: keep `best`, merge the donors' metadata into
     it, move the donors' own copies to the trash. Shared core of "Dieses
-    behalten" and the batch clean.
+    behalten" and the batch clean; waits for the user actions before it
+    (user_actions: one at a time).
 
     `best` and `member_jobs` are Job objects or ids. They are only read;
     every change is written in sessions of this function's own, so a caller
     must not hold uncommitted writes to these jobs.
     """
+    claimed = await _claim_keep(best, member_jobs, source=source, user_kept=user_kept, resume=resume)
+    if isinstance(claimed, Resolution):
+        return claimed
+    members, plan = claimed
+    return await user_actions.run(_action_of(plan, members),
+                                  lambda: _finish_keep(members, plan, source=source, user_kept=user_kept))
+
+
+async def _claim_keep(best, member_jobs, *, source: str, user_kept: bool,
+                      resume: dict | None = None) -> "Resolution | tuple[dict, dict]":
+    """Step 1 of a resolution: (members, plan), or the refusal as a Resolution."""
     kept_id = _job_id(best)
     member_ids = list(dict.fromkeys([kept_id, *(_job_id(m) for m in member_jobs)]))
     members, plan, problem = await _claim_group(kept_id, member_ids, source=source,
@@ -1435,6 +1451,11 @@ async def _resolve_duplicate_group(best, member_jobs, *, source: str = "review",
         who = getattr(best, "debug_key", None) or f"Job #{kept_id}"
         await log_warning("duplicates", f"{source}: Duplikat-Auflösung nicht begonnen ({who})", problem["text"])
         return Resolution([], 0, 0, [problem])
+    return members, plan
+
+
+async def _finish_keep(members: dict, plan: dict, *, source: str, user_kept: bool) -> Resolution:
+    """Steps 2 to 5 of a claimed resolution (_carry_out)."""
     try:
         return await _carry_out(members, plan, source=source, user_kept=user_kept)
     except Exception as exc:
@@ -1442,11 +1463,26 @@ async def _resolve_duplicate_group(best, member_jobs, *, source: str = "review",
         # takes it up again later. Nothing here deleted anything for good.
         logger.exception("duplicate resolution %s failed", plan["id"])
         await log_error("duplicates", f"{source}: Duplikat-Auflösung abgebrochen",
-                        f"Plan {plan['id'][:8]}, behalten #{kept_id}: {type(exc).__name__}: {exc}")
+                        f"Plan {plan['id'][:8]}, behalten #{plan.get('kept')}: {type(exc).__name__}: {exc}")
         return Resolution([], 0, 0, [_problem("failed", f"{type(exc).__name__}: {exc}", fatal=True,
                                               detail=str(exc))])
     finally:
         _ACTIVE.difference_update(members)
+
+
+def _action_of(plan: dict, members: dict) -> dict:
+    """The user action (user_actions) that carries out a claimed plan, named
+    after the kept file (the first member's when the whole group goes)."""
+    if plan.get("action") == "delete":
+        what = "delete_group"
+    elif plan.get("action") == "single":
+        what = "not_duplicate" if plan.get("source") == "not-duplicate" else "delete_duplicate"
+    else:
+        what = "batch_keep" if plan.get("source") == "batch-clean" else "keep"
+    jobs = list(members.values())
+    named = members.get(plan.get("kept")) or (min(jobs, key=lambda j: j.id) if jobs else None)
+    return user_actions.new("duplicates", what, named.filename if named else "",
+                            [j.debug_key for j in jobs], id=plan["id"])
 
 
 async def _carry_out(members: dict, plan: dict, *, source: str, user_kept: bool) -> Resolution:
@@ -1600,11 +1636,26 @@ async def _delete_group(member_ids: list[int], *, source: str, resume: dict | No
     uses stays. Claimed like a resolution, so a crash in between is taken
     up again by resume_interrupted_resolutions.
     """
+    claimed = await _claim_delete(member_ids, source=source, resume=resume)
+    if isinstance(claimed, Resolution):
+        return claimed
+    members, plan = claimed
+    return await user_actions.run(_action_of(plan, members),
+                                  lambda: _finish_delete(members, plan, source=source))
+
+
+async def _claim_delete(member_ids: list[int], *, source: str,
+                        resume: dict | None = None) -> "Resolution | tuple[dict, dict]":
+    """Claim a whole group for deleting: (members, plan), or the refusal as a Resolution."""
     members, plan, problem = await _claim_group(None, member_ids, source=source, user_kept=True,
                                                 resume=resume, action="delete")
     if problem:
         await log_warning("duplicates", f"{source}: Gruppe löschen nicht begonnen", problem["text"])
         return Resolution([], 0, 0, [problem])
+    return members, plan
+
+
+async def _finish_delete(members: dict, plan: dict, *, source: str) -> Resolution:
     try:
         return await _carry_out_delete(members, plan, source=source)
     except Exception as exc:
@@ -1733,12 +1784,21 @@ def _resume_in_background() -> None:
         asyncio.create_task(resume_interrupted_resolutions())
 
 
-def _redirect(url: str, code: str | None = None, *, tone: str = "error", **params) -> RedirectResponse:
-    """Back to a page, with a message for the user (translated there: t.duplicates.msg_<code>)."""
-    if code:
-        query = {"msg": code, "tone": tone, **{k: str(v)[:500] for k, v in params.items() if v is not None}}
-        url = f"{url}?{urlencode(query)}"
-    return RedirectResponse(url=url, status_code=303)
+async def resume_after_start(shutdown_event: asyncio.Event) -> None:
+    """A resolution a restart cut short (claimed, maybe still waiting for its
+    turn) is carried out once its claim is old enough — without waiting for
+    someone to open the duplicates page."""
+    try:
+        await asyncio.wait_for(shutdown_event.wait(), timeout=_STALE_CLAIM.total_seconds() + 5)
+        return
+    except asyncio.TimeoutError:
+        pass
+    await resume_interrupted_resolutions()
+
+
+def _answer(request: Request, note: dict | None = None, *, action: dict | None = None):
+    """The answer to a button of this page (user_actions.answer)."""
+    return user_actions.answer(request, "/duplicates", "duplicates", note, action=action)
 
 
 def _notice(request: Request) -> dict | None:
@@ -1751,15 +1811,15 @@ def _notice(request: Request) -> dict | None:
             "n": request.query_params.get("n", "")}
 
 
-def _resolution_redirect(res: Resolution, name: str) -> RedirectResponse:
+def _resolution_note(res: Resolution, name: str) -> dict | None:
     if res.refused:
         problem = next(p for p in res.problems if p.get("fatal"))
-        return _redirect("/duplicates", f"keep_{problem['code']}", name=name,
-                         detail=problem.get("detail") or problem.get("jobs") or problem.get("status") or problem["text"])
+        return user_actions.note(f"keep_{problem['code']}", name=name,
+                     detail=problem.get("detail") or problem.get("jobs") or problem.get("status") or problem["text"])
     if res.problems:
-        return _redirect("/duplicates", "keep_partial", tone="warning", name=name, n=res.errors or len(res.problems),
-                         detail="; ".join(p["text"] for p in res.problems))
-    return _redirect("/duplicates")
+        return user_actions.note("keep_partial", "warning", name=name, n=res.errors or len(res.problems),
+                     detail="; ".join(p["text"] for p in res.problems))
+    return None
 
 
 async def _group_keys(group_key: str, keep_key: str) -> set[str]:
@@ -1780,13 +1840,14 @@ async def _group_keys(group_key: str, keep_key: str) -> set[str]:
 
 @router.post("/api/duplicates/keep")
 async def keep_file(request: Request):
-    """Keep one file of a group; the others go to the trash, their metadata to the kept one."""
+    """Keep one file of a group; the others go to the trash, their metadata to
+    the kept one. The group is claimed here, the rest runs in the background."""
     form = await request.form()
     keep_key = form.get("keep_key")
     group_key = form.get("group_key")
 
     if not keep_key or not group_key:
-        return RedirectResponse(url="/duplicates", status_code=303)
+        return await _answer(request)
 
     keys = await _group_keys(group_key, keep_key)
     async with async_session() as session:
@@ -1796,12 +1857,26 @@ async def keep_file(request: Request):
             or_(Job.dry_run.is_(None), Job.dry_run.is_(False))))).scalars().all()
     kept_job = next((j for j in group_jobs if j.debug_key == keep_key), None)
     if not kept_job:
-        return _redirect("/duplicates", "keep_not_found", name=keep_key)
+        return await _answer(request, user_actions.note("keep_not_found", name=keep_key))
+    held = user_actions.held([j.debug_key for j in group_jobs])
+    if held:  # e.g. a member's job is being deleted on its page
+        return await _answer(request, user_actions.note("keep_busy", name=kept_job.filename,
+                                                        detail=", ".join(held["keys"])))
 
-    res = await _resolve_duplicate_group(kept_job, group_jobs, source="duplicate review", user_kept=True)
-    await log_info("duplicates", f"Review: Group {group_key}, kept: {keep_key}",
-                   "abgelehnt: " + res.problems[0]["text"] if res.refused else "")
-    return _resolution_redirect(res, kept_job.filename)
+    claimed = await _claim_keep(kept_job, group_jobs, source="duplicate review", user_kept=True)
+    if isinstance(claimed, Resolution):
+        await log_info("duplicates", f"Review: Group {group_key}, kept: {keep_key}",
+                       "abgelehnt: " + claimed.problems[0]["text"])
+        return await _answer(request, _resolution_note(claimed, kept_job.filename))
+    members, plan = claimed
+
+    async def work():
+        res = await _finish_keep(members, plan, source="duplicate review", user_kept=True)
+        await log_info("duplicates", f"Review: Group {group_key}, kept: {keep_key}",
+                       "abgelehnt: " + res.problems[0]["text"] if res.refused else "")
+        return await user_actions.told("duplicates", _resolution_note(res, kept_job.filename))
+
+    return await _answer(request, action=user_actions.start(_action_of(plan, members), work))
 
 
 async def _claim_single(job, action: str) -> dict | None:
@@ -1824,24 +1899,35 @@ async def _claim_single(job, action: str) -> dict | None:
 
 @router.post("/api/duplicates/not-duplicate")
 async def not_duplicate(request: Request):
-    """Take a file out of its group and process it like any other file."""
+    """Take a file out of its group and process it like any other file
+    (claimed here, its file brought into reprocess/ in the background)."""
     form = await request.form()
     debug_key = form.get("debug_key")
 
     if not debug_key:
-        return RedirectResponse(url="/duplicates", status_code=303)
+        return await _answer(request)
 
     async with async_session() as session:
         job = (await session.execute(select(Job).where(Job.debug_key == debug_key))).scalars().first()
     if not job or job.status != "duplicate":
-        return _redirect("/duplicates", "not_dup_status", name=debug_key,
-                         detail=job.status if job else "—")
+        return await _answer(request, user_actions.note("not_dup_status", name=debug_key, detail=job.status if job else "—"))
     if job.dry_run:
-        return _redirect("/duplicates", "keep_dry_run", name=job.filename, detail=debug_key)
+        return await _answer(request, user_actions.note("keep_dry_run", name=job.filename, detail=debug_key))
+    if user_actions.held([debug_key]):
+        return await _answer(request, user_actions.note("keep_busy", name=job.filename, detail=debug_key))
     plan = await _claim_single(job, "not-duplicate")
     if plan is None:
-        return _redirect("/duplicates", "keep_busy", name=job.filename, detail=debug_key)
+        return await _answer(request, user_actions.note("keep_busy", name=job.filename, detail=debug_key))
 
+    async def work():
+        return await user_actions.told("duplicates", await _take_out_of_group(job))
+
+    return await _answer(request, action=user_actions.start(_action_of(plan, {job.id: job}), work))
+
+
+async def _take_out_of_group(job) -> dict | None:
+    """"Kein Duplikat" for a claimed job: its file into reprocess/, IA-02 skipped, queued."""
+    debug_key = job.debug_key
     old_ia02 = (job.step_result or {}).get("IA-02") or {}
     skip_result = {"status": "skipped", "reason": "manually marked as not a duplicate", "user_kept": True}
     if isinstance(old_ia02, dict):
@@ -1870,31 +1956,40 @@ async def not_duplicate(request: Request):
 
     if not ok:
         await log_warning("duplicates", f"{debug_key} Kein Duplikat: Datei nicht auffindbar", "bleibt Duplikat")
-        return _redirect("/duplicates", "not_dup_missing", name=job.filename)
+        return user_actions.note("not_dup_missing", name=job.filename)
     await log_info("duplicates", f"Not a duplicate: {debug_key}", "eingereiht")
-    return RedirectResponse(url="/duplicates", status_code=303)
+    return None
 
 
 @router.post("/api/duplicates/delete-all")
 async def delete_duplicate(request: Request):
-    """Move a single duplicate's own file to the trash (API only, no button)."""
+    """Move a single duplicate's own file to the trash (API only, no button);
+    claimed here, carried out in the background."""
     form = await request.form()
     debug_key = form.get("debug_key")
 
     if not debug_key:
-        return RedirectResponse(url="/duplicates", status_code=303)
+        return await _answer(request)
 
     async with async_session() as session:
         job = (await session.execute(
             select(Job).where(Job.debug_key == debug_key, Job.status == "duplicate"))).scalars().first()
     if not job:
-        return RedirectResponse(url="/duplicates", status_code=303)
+        return await _answer(request)
     if job.dry_run:
-        return _redirect("/duplicates", "keep_dry_run", name=job.filename, detail=debug_key)
+        return await _answer(request, user_actions.note("keep_dry_run", name=job.filename, detail=debug_key))
     plan = await _claim_single(job, "delete")
     if plan is None:
-        return _redirect("/duplicates", "keep_busy", name=job.filename, detail=debug_key)
+        return await _answer(request, user_actions.note("keep_busy", name=job.filename, detail=debug_key))
 
+    async def work():
+        return await user_actions.told("duplicates", await _delete_single(job))
+
+    return await _answer(request, action=user_actions.start(_action_of(plan, {job.id: job}), work))
+
+
+async def _delete_single(job) -> dict | None:
+    debug_key = job.debug_key
     out = {"ok": True, "notes": [], "trashed": 0}
     try:
         await log_info("duplicates", f"{debug_key} Duplikat wird gelöscht (Papierkorb)", f"Datei {job.target_path}")
@@ -1930,8 +2025,8 @@ async def delete_duplicate(request: Request):
     await log("duplicates", f"Duplicate deleted: {debug_key}" if out["ok"] else f"{debug_key} Duplikat nicht gelöscht",
               f"{out['trashed']} Exemplar(e) im Papierkorb" + (f"; {'; '.join(out['notes'])}" if out["notes"] else ""))
     if not out["ok"]:
-        return _redirect("/duplicates", "delete_failed", name=job.filename, detail="; ".join(out["notes"]))
-    return RedirectResponse(url="/duplicates", status_code=303)
+        return user_actions.note("delete_failed", name=job.filename, detail="; ".join(out["notes"]))
+    return None
 
 
 @router.post("/api/duplicates/delete-group")
@@ -1940,12 +2035,12 @@ async def delete_group(request: Request):
 
     Only the files the page showed (form field `keys`): a group that gained
     or lost a member since is left alone, nothing happens to a file the user
-    never saw."""
+    never saw. Claimed here, carried out in the background."""
     form = await request.form()
     group_key = form.get("group_key")
     shown = set(form.getlist("keys"))
     if not group_key or not shown:
-        return RedirectResponse(url="/duplicates", status_code=303)
+        return await _answer(request)
 
     keys = await _group_keys(group_key, group_key)
     async with async_session() as session:
@@ -1958,18 +2053,62 @@ async def delete_group(request: Request):
     if now != shown:
         await log_warning("duplicates", f"Review: Gruppe {group_key} nicht gelöscht, sie hat sich verändert",
                           f"gezeigt: {', '.join(sorted(shown))}; jetzt: {', '.join(sorted(now))}")
-        return _redirect("/duplicates", "delete_group_changed", name=name)
+        return await _answer(request, user_actions.note("delete_group_changed", name=name))
 
+    held = user_actions.held(now)
+    if held:
+        return await _answer(request, user_actions.note("delete_group_refused", name=name,
+                                                        detail=", ".join(held["keys"])))
     await log_info("duplicates", f"Review: Gruppe {group_key} wird ganz gelöscht", ", ".join(sorted(now)))
-    res = await _delete_group([j.id for j in jobs], source="duplicate review")
-    if res.refused:
-        problem = next(p for p in res.problems if p.get("fatal"))
-        return _redirect("/duplicates", "delete_group_refused", name=name,
-                         detail=problem.get("jobs") or problem["text"])
-    if res.problems:
-        return _redirect("/duplicates", "delete_group_partial", tone="warning", name=name, n=res.deleted,
+    claimed = await _claim_delete([j.id for j in jobs], source="duplicate review")
+    if isinstance(claimed, Resolution):
+        problem = next(p for p in claimed.problems if p.get("fatal"))
+        return await _answer(request, user_actions.note("delete_group_refused", name=name,
+                                            detail=problem.get("jobs") or problem["text"]))
+    members, plan = claimed
+
+    async def work():
+        res = await _finish_delete(members, plan, source="duplicate review")
+        if res.refused:
+            problem = next(p for p in res.problems if p.get("fatal"))
+            note = user_actions.note("delete_group_refused", name=name, detail=problem.get("jobs") or problem["text"])
+        elif res.problems:
+            note = user_actions.note("delete_group_partial", "warning", name=name, n=res.deleted,
                          detail="; ".join(p["text"] for p in res.problems))
-    return _redirect("/duplicates", "delete_group_done", tone="success", name=name, n=res.deleted)
+        else:
+            note = user_actions.note("delete_group_done", "success", name=name, n=res.deleted)
+        return await user_actions.told("duplicates", note)
+
+    action = _action_of(plan, members)
+    action["name"] = name
+    return await _answer(request, action=user_actions.start(action, work))
+
+
+async def _work_status(after: int = 0) -> dict:
+    """What the page lists as in progress: the user actions of this page, and
+    groups a restart left claimed ('resolving', resumed after _STALE_CLAIM)."""
+    status = user_actions.status("duplicates", after)
+    running = {a["id"] for a in status["pending"]}
+    async with async_session() as session:
+        rows = (await session.execute(select(Job).where(Job.status == RESOLVING))).scalars().all()
+    left: dict[str, dict] = {}
+    for job in rows:
+        plan = (job.step_result or {}).get(PLAN_KEY)
+        if not isinstance(plan, dict) or not plan.get("id") or plan["id"] in running:
+            continue
+        left.setdefault(plan["id"], {"plan": plan, "jobs": {}})["jobs"][job.id] = job
+    for entry in left.values():
+        action = _action_of(entry["plan"], entry["jobs"])
+        action.update(state="interrupted", since=entry["plan"].get("since") or action["since"], position=None)
+        status["pending"].append(action)
+    return status
+
+
+@router.get("/api/duplicates/work")
+async def work_status(after: int = 0):
+    """Poll of the duplicates page: groups in progress and actions finished after `after`."""
+    _resume_in_background()
+    return JSONResponse(await _work_status(after))
 
 
 @router.post("/api/duplicates/re-evaluate-quality")

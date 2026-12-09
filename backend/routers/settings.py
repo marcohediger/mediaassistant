@@ -9,6 +9,7 @@ from database import async_session
 from models import Module, ImmichUser, ProcessingSet
 from system_logger import log_info
 from template_engine import render
+import user_actions
 
 
 def _sanitize(value: str) -> str:
@@ -624,20 +625,33 @@ async def list_ai_models(request: Request):
     listed = await _fetch_models(url, api_key)
     if not listed["ok"]:
         return JSONResponse({**listed, "filtered": False, "unsuitable": []})
-    caps = (await model_caps(url, api_key, listed["models"], again=True) if data.get("check")
-            else await known_caps(url, listed["models"]))
+    if not data.get("check"):
+        return JSONResponse(_models_answer(listed["models"], await known_caps(url, listed["models"])))
+
+    # Checking asks every model for a picture, up to 45 s each: in the
+    # background (user_actions, its own lane), the dialog waits for the result.
+    async def work():
+        caps = await model_caps(url, api_key, listed["models"], again=True)
+        return {"tone": "success", "result": _models_answer(listed["models"], caps)}
+
+    action = user_actions.new("settings", "check_models", url, lane="ai")
+    return JSONResponse({"ok": True, "action": user_actions.start(action, work)})
+
+
+def _models_answer(models: list[str], caps: dict) -> dict:
+    """The models of a backend for the dialog, by what the checks found."""
     # Never checked: no kept result (a check that got no answer is shown as such, not kept).
-    unchecked = [m for m in listed["models"] if not caps[m]]
-    return JSONResponse({
-        "ok": True, "detail": "", "filtered": len(unchecked) < len(listed["models"]),
-        "models": [m for m in listed["models"] if caps[m].get("usable") or m in unchecked],
+    unchecked = [m for m in models if not caps[m]]
+    return {
+        "ok": True, "detail": "", "filtered": len(unchecked) < len(models),
+        "models": [m for m in models if caps[m].get("usable") or m in unchecked],
         "unchecked": unchecked,
         # Why the others are not offered: no pictures, a model that cannot stop
         # thinking, a refused request — or no answer now (asked again next time).
         "unsuitable": [{"id": m, "reason": caps[m].get("reason") or "no_answer",
                         "detail": caps[m].get("detail") or caps[m].get("error") or ""}
-                       for m in listed["models"] if m not in unchecked and not caps[m].get("usable")],
-    })
+                       for m in models if m not in unchecked and not caps[m].get("usable")],
+    }
 
 
 

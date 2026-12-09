@@ -22,6 +22,9 @@
 .dp-group-sub .ui-mono:hover { color: var(--primary); }
 .dp-group-kind { gap: 0.35rem; }
 .dp-group-body { padding: 1rem; }
+/* A group or file being resolved in the background (MA.work): dimmed, its buttons off */
+.dp-group.is-busy .dp-thumbs, .dp-thumb.is-busy { opacity: 0.55; }
+.dp-group.is-busy .dp-group-kind > .ui-btn, .dp-group.is-busy form .ui-btn, .dp-thumb.is-busy .ui-btn { pointer-events: none; }
 .dp-thumbs { --ui-thumb-min: 15rem; }
 
 /* Tile */

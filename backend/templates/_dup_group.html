@@ -38,7 +38,7 @@
             <span class="ui-badge is-violet" title="{{ d.kind_immich_title }}">{{ icon('cloud', 12) }}{{ d.kind_immich }}</span>
             {% endif %}
             {# Nothing of the group stays: asked every time, whatever the settings say #}
-            <form method="post" action="/api/duplicates/delete-group" class="dp-action-form"
+            <form method="post" action="/api/duplicates/delete-group" class="dp-action-form" data-work
                   data-confirm-title="{{ d.delete_group_title }}"
                   data-confirm-text="{{ d.delete_group_text | replace('{n}', group.members | length | string) }}"
                   data-confirm-ok="{{ d.delete_group_ok }}" data-confirm-danger="1" data-confirm-always="1">
@@ -160,7 +160,7 @@
 
             <div class="ui-thumb-actions dp-actions">
                 {% if group.members | length > 1 %}
-                <form method="post" action="/api/duplicates/keep" class="dp-action-form"
+                <form method="post" action="/api/duplicates/keep" class="dp-action-form" data-work
                       data-confirm-title="{{ d.keep_title }}"
                       data-confirm-text="{{ d.keep_text | replace('{name}', member.filename) | replace('{n}', others_n | string) }}"
                       data-confirm-ok="{{ d.keep_ok }}" data-confirm-danger="1">
@@ -170,7 +170,7 @@
                             aria-label="{{ d.keep_short }}: {{ member.filename }}">{{ icon('check', 14) }}{{ d.keep_short }}</button>
                 </form>
                 {% if member.match_type != 'original' %}
-                <form method="post" action="/api/duplicates/not-duplicate" class="dp-action-form"
+                <form method="post" action="/api/duplicates/not-duplicate" class="dp-action-form" data-work
                       data-confirm-title="{{ d.not_duplicate_title }}"
                       data-confirm-text="{{ d.not_duplicate_text | replace('{name}', member.filename) }}"
                       data-confirm-ok="{{ d.not_duplicate_ok }}">

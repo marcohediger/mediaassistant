@@ -388,7 +388,7 @@
     "msg_keep_dry_run": "{name} was not kept: dry-run files ({detail}) are not resolved. Nothing was deleted.",
     "msg_keep_kept_status": "{name} cannot be kept (status: {detail}). Nothing was deleted.",
     "msg_keep_kept_missing": "{name} was not kept: the file cannot be found or its content cannot be checked right now. Nothing was deleted. ({detail})",
-    "msg_keep_failed": "Resolving {name} was interrupted: {detail}. It continues when this page is opened again after more than 10 minutes.",
+    "msg_keep_failed": "Resolving {name} was interrupted: {detail}. It continues once it is 10 minutes old, while this page is open or when the app restarts.",
     "msg_keep_partial": "{name} was kept, but not everything could be cleaned up: {detail}",
     "msg_not_dup_status": "{name} is no longer an open duplicate (status: {detail}). Nothing was changed.",
     "msg_not_dup_missing": "{name} was not queued: the file cannot be found anywhere (neither locally nor in Immich). It stays visible as a duplicate.",
@@ -755,7 +755,10 @@
     "msg_classify_missing": "{name} was not filed: the job's file cannot be found ({detail}). The job is set to error.",
     "msg_classify_archive_failed": "{name} was not filed: archiving in Immich failed ({detail}).",
     "msg_classify_failed": "{name} was not filed: {detail}",
-    "msg_batch_partial": "{n} files were not filed: {detail}"
+    "msg_batch_partial": "{n} files were not filed: {detail}",
+    "msg_busy": "{name} is being worked on right now. Wait until the running action is done.",
+    "msg_gone": "{name} is no longer in the review list. Nothing was changed.",
+    "batch_name": "{n} files"
   },
   "dryrun": {
     "title": "Dry-Run Report",
@@ -781,7 +784,34 @@
     "copy_name": "Copy file name",
     "copy_path": "Copy path",
     "copied": "Copied",
-    "copy_failed": "Could not copy"
+    "copy_failed": "Could not copy",
+    "work": {
+      "title": "In progress",
+      "waiting": "waiting, no. {n} in line",
+      "queued": "waiting",
+      "running": "running",
+      "progress": "{done} of {total}",
+      "interrupted": "interrupted, will be resumed",
+      "failed": "{name}: the action was aborted ({detail}). More in the system log.",
+      "lost": "An action of this page is no longer listed; the app was probably restarted. Reload the page to see the current state.",
+      "busy": "Running in the background …",
+      "reload": "Reload",
+      "send_failed": "The action could not be started: {detail}",
+      "actions": {
+        "keep": "Keep",
+        "batch_keep": "Automatic clean-up",
+        "not_duplicate": "Not a duplicate",
+        "delete_duplicate": "Delete duplicate",
+        "delete_group": "Delete all",
+        "classify": "Classify",
+        "classify_all": "Classify all",
+        "review_delete": "Delete",
+        "retry": "Retry",
+        "job_delete": "Delete job",
+        "restore": "Restore",
+        "check_models": "Check models"
+      }
+    }
   },
   "tools": {
     "title": "Tools",

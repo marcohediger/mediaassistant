@@ -65,13 +65,15 @@ async def lifespan(app: FastAPI):
     health_task = asyncio.create_task(_supervise("health_watcher", start_health_watcher(shutdown_event)))
     trash_task = asyncio.create_task(_supervise("papierkorb", trash_maintenance(shutdown_event)))
     stall_task = asyncio.create_task(_supervise("loop_watchdog", loop_watchdog.run(shutdown_event)))
+    resume_task = asyncio.create_task(_supervise("duplicates", duplicates.resume_after_start(shutdown_event)))
     yield
     shutdown_event.set()
     watcher_task.cancel()
     health_task.cancel()
     trash_task.cancel()
     stall_task.cancel()
-    for t in (watcher_task, health_task, trash_task, stall_task):
+    resume_task.cancel()
+    for t in (watcher_task, health_task, trash_task, stall_task, resume_task):
         try:
             await t
         except asyncio.CancelledError:

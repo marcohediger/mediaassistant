@@ -67,6 +67,7 @@ from config import config_manager
 from database import async_session
 from models import Job, LibraryCategory, ProcessingSet, SortingRule, SystemLog
 from sets import seed_set_defaults
+from test_support.actions import settle
 from test_support.invariants import FileGuard, check_no_file_lost, delete_test_jobs, is_under, sha256_file
 from test_support.seed import seed_results
 
@@ -547,6 +548,7 @@ async def keep(keep_key: str, group_key: str):
     from routers import duplicates as dup
     with patched(dup, "log_info", tagged(dup.log_info)):
         await dup.keep_file(FakeRequest(keep_key=keep_key, group_key=group_key))
+        await settle()  # the resolution runs in the background (user_actions)
 
 
 async def batch_clean_own_groups() -> dict:
@@ -660,6 +662,7 @@ async def test_r02():
     c = await insert_job(original_path=c_path, set_id=set_id, inbox=box.inbox)
     reg.register(c, c_path)
     await review.delete_file(FakeRequest(debug_key=jr.debug_key))
+    await settle()  # the endpoint runs the work in the background (user_actions)
     res = await check_no_file_lost([c], guard=reg, search_roots=box.search)
     report(risk, "R-02a C's Datei überlebt das Review-Löschen von R", res.ok, res.summary())
     actual(f"R → {(await get_job(r)).status}, R's Asset: {await im_settled_state(jr.immich_asset_id)} "
@@ -677,6 +680,7 @@ async def test_r02():
     c2 = await insert_job(original_path=c2_path, set_id=set_id, inbox=box.inbox)
     reg.register(c2, c2_path)
     await api_mod.delete_job_endpoint(jd.debug_key)
+    await settle()  # the delete runs in the background (user_actions)
     res = await check_no_file_lost([c2], guard=reg, search_roots=box.search)
     report(risk, "R-02b C2's Datei überlebt das Löschen von Job D", res.ok, res.summary())
     actual(f"D-Zeile {'gelöscht' if await get_job(d) is None else 'vorhanden'}; D's Asset "
@@ -766,10 +770,11 @@ async def test_r04():
     section("R-04b", "Behaltenes Duplikat ohne Datei: Spender werden trotzdem gelöscht, Job ohne Datei eingereiht",
             "Gruppe: Original O (Immich, fertig, Asset X), B = HEIC-Fassung (Format-Score höher → 'best'), "
             "deren Datei in duplicates/ von Hand entfernt wurde, und D2 = andere Bytes desselben Bildes "
-            "(pHash-Distanz 0, Datei vorhanden). Batch-Clean löscht zuerst D2's Datei, prüft erst dann, ob "
-            "B's Datei existiert (nein → kein prepare) und setzt B trotzdem auf 'queued'.",
-            "B wird nicht ohne Datei eingereiht, und kein Spender wird gelöscht, solange die behaltene "
-            "Kopie fehlt.")
+            "(pHash-Distanz 0, Datei vorhanden). Batch-Clean löschte zuerst D2's Datei, prüfte erst dann, ob "
+            "B's Datei existiert (nein → kein prepare) und setzte B trotzdem auf 'queued'. Seit 3.8.7 "
+            "behält Batch-Clean nur ein Mitglied mit Datei (_keep_choice): B kommt nicht in Frage.",
+            "B wird nicht ohne Datei eingereiht; behalten wird ein Mitglied, dessen Kopie jetzt geprüft "
+            "vorhanden ist, und ein Spender kommt nur in den Papierkorb (wiederherstellbar).")
     name = f"IMG_{TAG}_04b.JPG"
     src = make_jpeg(box.side(name))
     o2, jo2 = await inbox_to_immich(box, set_id, name, sub="b", src=src, reg=reg)
@@ -786,11 +791,18 @@ async def test_r04():
     report(risk, "R-04b B wird nicht ohne Datei eingereiht", not (jb.status == "queued" and no_file),
            f"B: status={jb.status}, original_path={where(jb.original_path)}, target_path={where(jb.target_path)}, "
            f"error_message={first_line(jb.error_message, 80)!r}")
-    res = await check_no_file_lost([d2], guard=reg, search_roots=box.search)
-    report(risk, "R-04b D2's Fassung wird nicht gelöscht, solange die behaltene Kopie fehlt", res.ok, res.summary())
-    actual(f"D2's Datei {where(d2_file)} existiert: {os.path.exists(d2_file)}; B erbte immich_asset_id="
-           f"{jb.immich_asset_id} (X bleibt nur, weil es als 'promoted' geschont wird: "
-           f"{await im_state(jo2.immich_asset_id)}).")
+    kept = [j for j in (jo2, jd2) if j.status != "deleted"]
+    res = await check_no_file_lost([j.id for j in kept] or [o2, d2], guard=reg, search_roots=box.search)
+    report(risk, "R-04b behalten wird ein Mitglied mit geprüfter Kopie", bool(kept) and res.ok, res.summary())
+    import fileops
+    d2_copies = [c for c in await fileops.copies(d2, states=("present", "trashed")) if c.kind != "immich"]
+    report(risk, "R-04b D2's Fassung ist noch da oder im Papierkorb, nie endgültig gelöscht",
+           any(c.state == "present" and has_file(c.location) for c in d2_copies)
+           or any(c.state == "trashed" and has_file(c.trash_location) for c in d2_copies),
+           f"{[(c.state, where(c.trash_location or c.location)) for c in d2_copies]}")
+    actual(f"Behalten: {', '.join(f'{j.debug_key} ({j.status})' for j in kept) or 'keines'}; D2's Datei "
+           f"{where(d2_file)} existiert: {os.path.exists(d2_file)} (D2 → {jd2.status}); B → {jb.status}; "
+           f"Asset X: {await im_state(jo2.immich_asset_id)}.")
 
 
 # ---------------------------------------------------------------------------
@@ -830,6 +842,7 @@ async def test_r08():
     if ja.status != "review":
         raise Precondition(f"A nicht in der Review: {ja.status}")
     await review.delete_file(FakeRequest(debug_key=ja.debug_key))
+    await settle()  # the endpoint runs the work in the background (user_actions)
     res = await check_no_file_lost([p], guard=reg)
     report(risk, "R-08a P's Asset überlebt das Review-Löschen von A", res.ok, res.summary())
     actual(f"X: {await im_settled_state(x)}; A → {(await get_job(a)).status}; Inhalt per Prüfsumme in "
@@ -1642,6 +1655,7 @@ async def test_r21():
         raise Precondition(f"R nicht in der Review: {jr.status}")
     x = jr.immich_asset_id
     await review.delete_file(FakeRequest(debug_key=jr.debug_key))
+    await settle()  # the endpoint runs the work in the background (user_actions)
     state = await im_settled_state(x)
     report(risk, "R-21 das gelöschte Asset liegt im Papierkorb (wiederherstellbar)", state == "trashed",
            f"Zustand nach dem Löschen: {state}")

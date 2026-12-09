@@ -198,6 +198,16 @@ async def part_k(c: httpx.AsyncClient, url: str):
     check("K-07 the key never comes back in an answer", KEY not in str([r, st]))
 
 
+async def models_checked(c: httpx.AsyncClient, body: dict) -> dict:
+    """"Modelle prüfen": the check runs in the background (user_actions); its result."""
+    from test_support.actions import wait_action
+    r = (await c.post("/settings/ai-models", json=body)).json()
+    if not r.get("action"):
+        return r
+    done = await wait_action(r["action"]["id"], base=str(c.base_url).rstrip("/"))
+    return ((done or {}).get("notice") or {}).get("result") or {"ok": False, "failed": (done or {}).get("failed")}
+
+
 async def part_c(c: httpx.AsyncClient, base: str):
     print("\n-- C: what each model can --")
     url = f"{base}/c/v1"
@@ -206,7 +216,7 @@ async def part_c(c: httpx.AsyncClient, base: str):
     check("C-00 the list alone asks no model: all offered, marked as not checked",
           r.get("models") == sorted(C_MODELS) and r.get("unchecked") == sorted(C_MODELS) and HITS["c"] == hits,
           f"{r.get('models')} unchecked={r.get('unchecked')} asked={HITS['c'] - hits}")
-    r = (await c.post("/settings/ai-models", json={"url": url, "api_key": KEY, "backend": 2, "check": True})).json()
+    r = await models_checked(c, {"url": url, "api_key": KEY, "backend": 2, "check": True})
     reasons = {u["id"]: u["reason"] for u in r.get("unsuitable") or []}
     check("C-01 'Modelle prüfen': offered the model that reads the picture and the thinker that can stop",
           r.get("ok") and r.get("models") == ["stub/eye", "stub/thinker"] and not r.get("unchecked"),
@@ -225,7 +235,7 @@ async def part_c(c: httpx.AsyncClient, base: str):
     check("C-05 opened again: the kept checks apply, nothing asked; the one without answer is unchecked again",
           r2.get("models") == ["stub/eye", "stub/flaky", "stub/thinker"] and r2.get("unchecked") == ["stub/flaky"]
           and HITS["c"] == hits, f"{r2.get('models')} unchecked={r2.get('unchecked')} asked={HITS['c'] - hits}")
-    await c.post("/settings/ai-models", json={"url": url, "api_key": KEY, "backend": 2, "check": True})
+    await models_checked(c, {"url": url, "api_key": KEY, "backend": 2, "check": True})
     check("C-06 'Modelle prüfen' again: every model checked anew", HITS["c"] - hits >= len(C_MODELS),
           f"{HITS['c'] - hits}")
 

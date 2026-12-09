@@ -9,6 +9,7 @@ from config import config_manager
 from database import async_session
 from models import Job
 from system_logger import log_info, log_warning
+import user_actions
 
 router = APIRouter(prefix="/api")
 
@@ -35,6 +36,13 @@ async def version():
     return {"version": VERSION, "date": VERSION_DATE}
 
 
+@router.get("/actions")
+async def actions_status(page: str = "", key: str = "", after: int = 0):
+    """What runs in the background on the user's request (user_actions): in
+    progress, and finished after `after` — for one page or one job."""
+    return user_actions.status(page or None, after, key or None)
+
+
 @router.post("/job/{debug_key}/retry")
 async def retry_job_endpoint(debug_key: str, request: Request):
     import job_view
@@ -58,12 +66,20 @@ async def retry_job_endpoint(debug_key: str, request: Request):
     # by an earlier partial retry, so the old gating refused the click).
     # Only refuse if the job is currently being processed or queued —
     # that would race the worker.
-    if job.status in ("queued", "processing"):
+    if job.status in ("queued", "processing") or user_actions.held([debug_key]):
         return RedirectResponse(url=detail_url, status_code=303)
 
     # Only re-queue. The worker runs it within a second, inside the slot
     # limit like every other job — the old direct start bypassed that.
-    await reset_job_for_retry(job.id)
+    # Finding and preparing the file (hash, copy into reprocess/, an Immich
+    # download) runs in the background: a large video took longer than the
+    # reverse proxy waits.
+    async def work():
+        await reset_job_for_retry(job.id)
+
+    action = user_actions.start(user_actions.new("job", "retry", job.filename, [debug_key]), work)
+    if user_actions.wants_json(request):
+        return JSONResponse({"ok": True, "action": action})
     return RedirectResponse(url=detail_url, status_code=303)
 
 
@@ -1278,13 +1294,6 @@ async def _text(section: str, key: str, **fmt) -> str:
     return text.format(**fmt) if fmt else text
 
 
-def _wants_json(request: Request | None) -> bool:
-    if request is None:
-        return False
-    return ("application/json" in request.headers.get("accept", "")
-            or request.headers.get("x-requested-with", "") == "fetch")
-
-
 async def _other_users_of_path(job_id: int, path: str) -> list[str]:
     """Other jobs whose old fields still point at `path` (from before the
     register: two jobs can share a library target, live 44 of them)."""
@@ -1401,6 +1410,22 @@ async def _delete_summary(out: dict) -> str:
 _DELETE_BUSY = ("queued", "processing", "resolving")
 
 
+async def _delete_drive_problem(job, drives):
+    """The missing drive deleting `job` would work on (its local copies, its
+    library target, the trash of its set), or None."""
+    import fileops
+    from sets import get_set
+
+    paths = [c.location for c in await fileops.copies(job.id) if c.kind != "immich"]
+    if job.target_path and not job.target_path.startswith("immich:") and not job.dry_run:
+        paths.append(job.target_path)
+    if paths:
+        async with async_session() as session:
+            ps = await get_set(session, job.set_id)
+        paths.append((ps.library_base_path if ps else None) or "/library")
+    return await drives.problem(paths)
+
+
 async def _delete_job(job, drives, *, how: str) -> tuple[str, object]:
     """Delete one job on the user's request: ("deleted", what happened),
     ("busy", None) or ("storage", the storage.Problem).
@@ -1417,17 +1442,8 @@ async def _delete_job(job, drives, *, how: str) -> tuple[str, object]:
     """
     from datetime import datetime
     from sqlalchemy import update
-    import fileops
-    from sets import get_set
 
-    paths = [c.location for c in await fileops.copies(job.id) if c.kind != "immich"]
-    if job.target_path and not job.target_path.startswith("immich:") and not job.dry_run:
-        paths.append(job.target_path)
-    if paths:
-        async with async_session() as session:
-            ps = await get_set(session, job.set_id)
-        paths.append((ps.library_base_path if ps else None) or "/library")
-    problem = await drives.problem(paths)
+    problem = await _delete_drive_problem(job, drives)
     if problem is not None:
         return "storage", problem
 
@@ -1466,16 +1482,16 @@ async def _delete_job(job, drives, *, how: str) -> tuple[str, object]:
 
 @router.post("/job/{debug_key}/delete")
 async def delete_job_endpoint(debug_key: str, request: Request = None):
-    """Delete a job on the user's request (_delete_job). Queued, processing
-    and resolving jobs are refused, and so is a job whose drive is missing."""
+    """Delete a job on the user's request (_delete_job, in the background).
+    Queued, processing and resolving jobs are refused, and so is a job whose
+    drive is missing."""
     import job_view
-    import services
     import storage
 
     async with async_session() as session:
         job = (await session.execute(select(Job).where(Job.debug_key == debug_key))).scalar()
     if not job:
-        if _wants_json(request):
+        if user_actions.wants_json(request):
             return JSONResponse({"ok": False, "detail": await _text("job_detail", "not_found")},
                                 status_code=404)
         return RedirectResponse(url="/logs?tab=jobs", status_code=303)
@@ -1485,25 +1501,40 @@ async def delete_job_endpoint(debug_key: str, request: Request = None):
     except Exception:
         detail_url = job_view.job_page_url(debug_key)
 
-    outcome, info = await _delete_job(job, storage.Checker(), how="Benutzer")
-    if outcome == "deleted":
-        if _wants_json(request):
-            return JSONResponse({"ok": not info["failed"], "status": "deleted", "detail": info["summary"],
-                                 "trashed": info["trashed"], "refused": [n for n, _ in info["refused"]],
-                                 "failed": [n for n, _ in info["failed"]]})
+    # Missing drive and busy job are told at once; the delete itself (hash
+    # and trash of every copy) runs in the background (user_actions).
+    problem = await _delete_drive_problem(job, storage.Checker())
+    busy = job.status in _DELETE_BUSY or user_actions.held([debug_key]) is not None
+    if problem is None and not busy:
+        async def work():
+            outcome, info = await _delete_job(job, storage.Checker(), how="Benutzer")
+            if outcome == "deleted":
+                return {"tone": "warning", "text": info["summary"]} if info["refused"] or info["failed"] else None
+            return {"tone": "error", "text": await _delete_refused(job, outcome, info)}
+
+        action = user_actions.start(user_actions.new("job", "job_delete", job.filename, [debug_key]), work)
+        if user_actions.wants_json(request):
+            return JSONResponse({"ok": True, "status": "queued", "action": action})
         return RedirectResponse(url=detail_url, status_code=303)
-    if outcome == "storage":
-        why = storage.describe(info, await services.ui_texts())
-        message = await _text("job_detail", "delete_storage", reason=why)
-        await log_warning("api", f"{debug_key} Löschen verweigert: Laufwerk fehlt", why)
-        await storage.pause(info, where="Job löschen", error=why)
-    else:
-        message = await _text("job_detail", "delete_busy")
-        await log_warning("api", f"{debug_key} Löschen verweigert: Job wird gerade verarbeitet",
-                          f"Status: {job.status}")
-    if _wants_json(request):
+    message = await _delete_refused(job, "storage" if problem is not None else "busy", problem)
+    if user_actions.wants_json(request):
         return JSONResponse({"ok": False, "detail": message}, status_code=409)
     return RedirectResponse(url=detail_url, status_code=303)
+
+
+async def _delete_refused(job, outcome: str, problem) -> str:
+    """Why a job was not deleted (missing drive: the pipeline pauses), logged."""
+    import services
+    import storage
+
+    if outcome == "storage":
+        why = storage.describe(problem, await services.ui_texts())
+        await log_warning("api", f"{job.debug_key} Löschen verweigert: Laufwerk fehlt", why)
+        await storage.pause(problem, where="Job löschen", error=why)
+        return await _text("job_detail", "delete_storage", reason=why)
+    await log_warning("api", f"{job.debug_key} Löschen verweigert: Job wird gerade verarbeitet",
+                      f"Status: {job.status}")
+    return await _text("job_detail", "delete_busy")
 
 
 async def _run_delete_jobs(ids: list[int], scope: dict):
@@ -1656,7 +1687,7 @@ async def acknowledge_job_endpoint(debug_key: str, request: Request):
     async with async_session() as session:
         job = (await session.execute(select(Job).where(Job.debug_key == debug_key))).scalar()
     if not job:
-        if _wants_json(request):
+        if user_actions.wants_json(request):
             return JSONResponse({"ok": False, "detail": await _text("job_detail", "not_found")},
                                 status_code=404)
         return RedirectResponse(url="/logs?tab=jobs", status_code=303)
@@ -1666,34 +1697,8 @@ async def acknowledge_job_endpoint(debug_key: str, request: Request):
     if changed:
         await log_info("api", f"{debug_key} Fehler {'Quittung aufgehoben' if undo else 'quittiert'} (Benutzer)",
                        (job.error_message or "").split("\n")[0][:200])
-    if _wants_json(request):
+    if user_actions.wants_json(request):
         return JSONResponse({"ok": True, "changed": changed, "undo": undo})
     return RedirectResponse(url=job_view.job_page_url(debug_key, form.get("back")), status_code=303)
 
-    await log_info("api", f"{debug_key} Job wird gelöscht (Benutzer)",
-                   f"Status vorher: {previous}; Ziel: {job.target_path or '—'}; "
-                   f"original_path wird nicht angefasst")
-    try:
-        out = await _trash_job_copies(job.id, job.target_path, job.immich_asset_id, bool(job.dry_run))
-    except Exception as exc:
-        out = {"trashed": [], "removed": [], "gone": [], "refused": [], "immich_kept": [],
-               "failed": [("—", f"{type(exc).__name__}: {exc}")], "refs_dropped": 0}
-    summary = await _delete_summary(out)
-    async with async_session() as session:
-        await session.execute(update(Job).where(Job.id == job.id).values(error_message=summary))
-        await session.commit()
-
-    detail = (f"Papierkorb: {len(out['trashed'])}, entfernt (temporär): {len(out['removed'])}, "
-              f"nicht mehr vorhanden: {len(out['gone'])}, verweigert: {len(out['refused'])}, "
-              f"fehlgeschlagen: {len(out['failed'])}, in Immich belassen: {len(out['immich_kept'])}, "
-              f"Verweise entfernt: {out['refs_dropped']}")
-    if out["refused"] or out["failed"]:
-        await log_warning("api", f"{debug_key} Job gelöscht, nicht alle Dateien entfernt", detail)
-    else:
-        await log_info("api", f"{debug_key} Job gelöscht (Benutzer)", detail)
-    if _wants_json(request):
-        return JSONResponse({"ok": not out["failed"], "status": "deleted", "detail": summary,
-                             "trashed": out["trashed"], "refused": [n for n, _ in out["refused"]],
-                             "failed": [n for n, _ in out["failed"]]})
-    return RedirectResponse(url=detail_url, status_code=303)
 

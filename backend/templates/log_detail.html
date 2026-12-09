@@ -63,6 +63,19 @@
     </div>
 </div>
 
+{# Retry and delete run in the background (user_actions.py): listed here until done #}
+{% from "_work.html" import work_panel with context %}
+{{ work_panel('job-work') }}
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const work = {{ work | tojson }};
+    MA.work.watch({
+        url: '/api/actions?key=' + encodeURIComponent({{ job.debug_key | tojson }}), seq: work.seq, pending: work.pending,
+        panel: document.getElementById('job-work'), notices: document.getElementById('job-work-notices'),
+    });
+});
+</script>
+
 {# One block per module (job_view.module_blocks); app.js (initJobHistory) keeps it current.
    "Neu ausführen": rerun.js fills the menu from /api/reruns/modules and shows it while
    /api/history/job says the job may run again (rerun.eligible); a pending run shows the badge. #}

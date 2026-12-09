@@ -680,7 +680,13 @@
       });
       let data = {};
       try { data = await resp.json(); } catch (_) {}
-      if (resp.ok && data.ok) {
+      if (resp.ok && data.action) {
+        // Runs in the background (user_actions): wait for what came of it
+        const done = await workResult(data.action.id);
+        data = !done ? {error: workStrings().lost} : done.failed ? {error: done.failed} : (done.notice || {});
+        data.ok = data.tone === "success";
+      }
+      if (data.ok) {
         return {ok: true, title: histText("restore_done", {location: data.location || copy.location}),
           text: (data.notes || []).join(" · ")};
       }
@@ -1483,6 +1489,146 @@
     setInterval(refresh, 30000);
   }
 
+  // ── Work in the background (user_actions.py) ──
+  // A button whose work takes longer than a click posts with Accept: JSON
+  // (MA.work.send) and gets back the action now waiting in the background,
+  // or a notice why nothing was started. MA.work.watch() lists what is in
+  // progress in a .ui-work panel, polls until it is done and hands every
+  // action that finished to the page (opts.finished).
+  const WORK_POLL_MS = 2000;
+
+  function workStrings() {
+    return uiText("work") || {};
+  }
+
+  function workFill(text, vars) {
+    return String(text || "").replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m));
+  }
+
+  async function workSend(form) {
+    const resp = await fetch(form.action, {
+      method: "POST", body: new FormData(form), headers: {"Accept": "application/json"},
+    });
+    if (!resp.ok) throw new Error(resp.status + " " + resp.statusText);
+    return resp.json();
+  }
+
+  function workItem(a) {
+    const S = workStrings();
+    let state;
+    if (a.state === "running") state = a.total ? workFill(S.progress, {done: a.done || 0, total: a.total}) : S.running;
+    else if (a.state === "interrupted") state = S.interrupted;
+    else state = a.position ? workFill(S.waiting, {n: a.position}) : S.queued;
+    const icon = a.state === "running" ? "loader" : a.state === "interrupted" ? "alert-triangle" : "clock";
+    const li = histIconEl("li", "ui-work-item is-" + a.state, icon, null, 16, a.state === "running");
+    const name = histEl("span", "ui-work-name", a.name || "—");
+    name.title = a.name || "";
+    li.append(name, histEl("span", "ui-work-what", (S.actions || {})[a.action] || a.action),
+              histEl("span", "ui-work-state", state));
+    return li;
+  }
+
+  // A notice above the page's content, closed with its x
+  function workNotice(box, tone, text) {
+    if (!box || !text) return;
+    const icons = {success: "check-circle", error: "alert-circle", warning: "alert-triangle", info: "info"};
+    const alert = histIconEl("div", "ui-alert is-" + (tone || "info"), icons[tone] || "info", null, 18);
+    alert.setAttribute("role", tone === "error" ? "alert" : "status");
+    const body = histEl("div", "ui-alert-body");
+    body.appendChild(histEl("p", "ui-alert-text", text));
+    const close = histIconEl("button", "ui-icon-btn ui-icon-btn-sm", "x", null, 16);
+    close.type = "button";
+    close.setAttribute("aria-label", uiText("close"));
+    close.title = uiText("close");
+    close.addEventListener("click", () => alert.remove());
+    alert.append(body, close);
+    box.prepend(alert);
+  }
+
+  // The finished entry of one background action, once it is done; null when
+  // it vanished from the list (the app restarted) or after `timeoutMs`.
+  async function workResult(actionId, timeoutMs) {
+    const end = Date.now() + (timeoutMs || 30 * 60 * 1000);
+    while (Date.now() < end) {
+      await new Promise((r) => setTimeout(r, 1000));
+      let data = null;
+      try {
+        const resp = await fetch("/api/actions?after=0", {headers: {"Accept": "application/json"}});
+        if (resp.ok) data = await resp.json();
+      } catch (_) {}
+      if (!data) continue;
+      const done = (data.finished || []).find((f) => f.id === actionId);
+      if (done) return done;
+      if (!(data.pending || []).some((a) => a.id === actionId)) return null;
+    }
+    return null;
+  }
+
+  // opts: url (poll, ?after= is added), seq and pending (the page's first
+  // answer), panel (.ui-work), notices (where notices go), finished(entry),
+  // lost(id) for an action of this page that vanished (app restarted).
+  function workWatch(opts) {
+    const S = workStrings();
+    const mine = new Set();
+    let seq = opts.seq || 0;
+    let timer = null;
+    let shown = [];
+
+    function render(pending) {
+      shown = pending;
+      const panel = opts.panel;
+      if (!panel) return;
+      panel.querySelector(".ui-work-list").replaceChildren(...pending.map(workItem));
+      const count = panel.querySelector(".ui-work-count");
+      if (count) count.textContent = pending.length;
+      panel.hidden = !pending.length;
+    }
+
+    function later(ms) {
+      if (!timer) timer = setTimeout(poll, ms);
+    }
+
+    async function poll() {
+      timer = null;
+      let data = null;
+      try {
+        const sep = opts.url.includes("?") ? "&" : "?";
+        const resp = await fetch(opts.url + sep + "after=" + seq, {headers: {"Accept": "application/json"}});
+        if (resp.ok) data = await resp.json();
+      } catch (_) {}
+      if (!data) { later(WORK_POLL_MS * 2); return; }
+      seq = Math.max(seq, data.seq || 0);
+      const pending = data.pending || [];
+      render(pending);
+      (data.finished || []).forEach((f) => {
+        mine.delete(f.id);
+        if (f.failed) workNotice(opts.notices, "error", workFill(S.failed, {name: f.name, detail: f.failed}));
+        else if (f.notice) workNotice(opts.notices, f.notice.tone, f.notice.text);
+        if (opts.finished) opts.finished(f);
+      });
+      const listed = new Set(pending.map((a) => a.id));
+      mine.forEach((id) => {
+        if (listed.has(id)) return;
+        mine.delete(id);
+        workNotice(opts.notices, "warning", S.lost);
+        if (opts.lost) opts.lost(id);
+      });
+      if (pending.length || mine.size) later(WORK_POLL_MS);
+    }
+
+    render(opts.pending || []);
+    if ((opts.pending || []).length) later(WORK_POLL_MS);
+    return {
+      // An action this page just started: listed at once, watched until it is done
+      add(action) {
+        mine.add(action.id);
+        if (!shown.some((a) => a.id === action.id)) render(shown.concat([action]));
+        later(500);
+      },
+      notice(tone, text) { workNotice(opts.notices, tone, text); },
+    };
+  }
+
   // ── Init ──
   initDashboard();
   initHistoryTables();
@@ -1499,5 +1645,7 @@
     copyButton, copyButtonHTML, copyable,
     history: { text: histText, el: histEl, iconEl: histIconEl, badge: histBadge, state: histState,
                restore: histRestore, alert: histAlert },
+    work: { send: workSend, watch: workWatch, result: workResult, notice: workNotice, text: workFill,
+            strings: workStrings },
   };
 })();

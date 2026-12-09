@@ -44,6 +44,7 @@ from config import config_manager
 from database import async_session
 from i18n import load_lang
 from models import FILE_OPS_GUARDS, AssetRef, FileCopy, FileOp, Job, ProcessingSet, SystemLog
+from test_support.actions import wait_action, wait_actions
 from test_support.seed import seed_results
 
 PASS = 0
@@ -455,6 +456,7 @@ async def test_back_http(set_id: int):
         (await s.get(Job, job.id)).status = "done"
         await s.commit()
     resp = await api("POST", f"/api/job/{key}/delete", data={"back": "/tools/papierkorb"})
+    await wait_actions()  # the delete itself runs in the background (user_actions)
     report("Löschen leitet zurück auf die Job-Seite mit dem Ziel",
            resp.status_code == 303 and resp.headers.get("location") == f"/logs/job/{key}?back=%2Ftools%2Fpapierkorb",
            str(resp.headers.get("location")))
@@ -566,16 +568,21 @@ async def test_flow(job: Job):
     immich_only = (await api("GET", "/api/history/trash?kind=immich")).json()
     report("Filter Immich zeigt keine lokalen Exemplare", all(e["kind"] == "immich" for e in immich_only["entries"]))
 
-    resp = await api("POST", f"/api/history/copies/{row.id}/restore")
-    body = resp.json()
-    report("Wiederherstellen: OK", resp.status_code == 200 and body.get("ok"), str(body))
+    async def restore():
+        """Restore runs in the background (user_actions): the finished action's result."""
+        resp = await api("POST", f"/api/history/copies/{row.id}/restore")
+        done = await wait_action(resp.json()["action"]["id"]) if resp.json().get("action") else None
+        return resp, (done or {}).get("notice") or {"failed": (done or {}).get("failed")}
+
+    resp, body = await restore()
+    report("Wiederherstellen: OK", resp.status_code == 200 and body.get("tone") == "success", str(body))
     report("Datei wieder am alten Ort, Papierkorb leer",
            os.path.exists(path) and not os.path.exists(t.location))
     restored = await copy_row(row.id)
     report("Register: wieder 'present'", restored.state == "present" and restored.location == path)
-    resp = await api("POST", f"/api/history/copies/{row.id}/restore")
-    report("Zweites Wiederherstellen wird verweigert (409, Grund)",
-           resp.status_code == 409 and resp.json().get("refused") and resp.json().get("error"), resp.text[:200])
+    resp, body = await restore()
+    report("Zweites Wiederherstellen wird verweigert (mit Grund)",
+           body.get("tone") == "error" and body.get("refused") and body.get("error"), str(body)[:200])
     data = (await api("GET", f"/api/history/job/{key}")).json()
     report("Zeitstrahl: Wiederherstellen als neueste Zeile",
            data["ops"] and data["ops"][0]["op"] == "restore" and data["ops"][0]["state"] == "done")

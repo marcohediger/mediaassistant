@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 from datetime import datetime
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -10,6 +9,7 @@ from sqlalchemy import or_, select
 
 import fileops
 import runs
+import user_actions
 from config import config_manager
 from database import async_session
 from file_operations import (
@@ -107,15 +107,6 @@ async def _build_review_items() -> list[dict]:
     return items
 
 
-def _redirect(code: str | None = None, *, tone: str = "error", **params) -> RedirectResponse:
-    """Back to the review page, with a message (translated there: t.review.msg_<code>)."""
-    url = "/review"
-    if code:
-        query = {"msg": code, "tone": tone, **{k: str(v)[:500] for k, v in params.items() if v is not None}}
-        url = f"{url}?{urlencode(query)}"
-    return RedirectResponse(url=url, status_code=303)
-
-
 @router.get("/review")
 async def review_page(request: Request):
     if not await config_manager.is_setup_complete():
@@ -147,6 +138,7 @@ async def review_page(request: Request):
         "total": len(items),
         "categories_by_set": categories_by_set,
         "notice": notice,
+        "work": user_actions.status("review"),
     })
 
 
@@ -309,44 +301,71 @@ async def _review_job(debug_key: str):
             select(Job).where(Job.debug_key == debug_key, Job.status == "review"))).scalars().first()
 
 
+def _answer(request: Request, note: dict | None = None, *, action: dict | None = None):
+    """The answer to a button of this page (user_actions.answer)."""
+    return user_actions.answer(request, "/review", "review", note, action=action)
+
+
+async def _claimable(request: Request, debug_key: str | None):
+    """(job, None) for a review job no action works on, else (None, the answer)."""
+    job = await _review_job(debug_key) if debug_key else None
+    if not job:
+        return None, await _answer(request, user_actions.note("gone", name=debug_key) if debug_key else None)
+    if user_actions.held([job.debug_key]):
+        return None, await _answer(request, user_actions.note("busy", name=job.filename))
+    return job, None
+
+
 @router.post("/api/review/classify")
 async def classify_file(request: Request):
-    """Classify a review file: move locally or handle in Immich."""
+    """Classify a review file: move locally or handle in Immich (in the background)."""
     form = await request.form()
-    debug_key = form.get("debug_key")
     category = form.get("category")
+    if not category:
+        return await _answer(request)
+    job, refused = await _claimable(request, form.get("debug_key"))
+    if refused:
+        return refused
 
-    if not debug_key or not category:
-        return RedirectResponse(url="/review", status_code=303)
+    async def work():
+        problem, detail = await _classify_one(job.id, category, actor="user:review-classify")
+        if problem in (None, "not_found", "no_category"):
+            return None
+        return await user_actions.told("review", user_actions.note(f"classify_{problem}", name=job.filename,
+                                                                   detail=detail))
 
-    job = await _review_job(debug_key)
-    if not job:
-        return RedirectResponse(url="/review", status_code=303)
-    problem, detail = await _classify_one(job.id, category, actor="user:review-classify")
-    if problem in (None, "not_found", "no_category"):
-        return RedirectResponse(url="/review", status_code=303)
-    return _redirect(f"classify_{problem}", name=job.filename, detail=detail)
+    action = user_actions.new("review", "classify", job.filename, [job.debug_key])
+    return await _answer(request, action=user_actions.start(action, work))
 
 
 @router.post("/api/review/delete")
 async def delete_file(request: Request):
-    """Delete a review file: its own copies go to the trash (local trash / Immich trash).
+    """Delete a review file: its own copies go to the trash (local trash /
+    Immich trash), in the background (_delete_review_job)."""
+    form = await request.form()
+    job, refused = await _claimable(request, form.get("debug_key"))
+    if refused:
+        return refused
+    if job.dry_run:
+        return await _answer(request, user_actions.note("delete_dry_run", name=job.filename))
 
-    Only copies the job owns are touched — never what lies at a stale
+    async def work():
+        return await user_actions.told("review", await _delete_review_job(job.id))
+
+    action = user_actions.new("review", "review_delete", job.filename, [job.debug_key])
+    return await _answer(request, action=user_actions.start(action, work))
+
+
+async def _delete_review_job(job_id: int) -> dict | None:
+    """Only copies the job owns are touched — never what lies at a stale
     original_path (R-02). A copy another job uses stops the delete as a
     whole, and the user is told why (R-08); nothing falls back to a hard
-    delete.
-    """
-    form = await request.form()
-    debug_key = form.get("debug_key")
-    if not debug_key:
-        return RedirectResponse(url="/review", status_code=303)
-
-    job = await _review_job(debug_key)
-    if not job:
-        return RedirectResponse(url="/review", status_code=303)
-    if job.dry_run:
-        return _redirect("delete_dry_run", name=job.filename)
+    delete. Returns a note for the page, or None."""
+    async with async_session() as session:
+        job = await session.get(Job, job_id)
+    if job is None or job.status != "review":
+        return None
+    debug_key = job.debug_key
 
     actor, reason = "user:review-delete", "Im Review gelöscht"
     rows, notes = await job_copies(job, check=False)
@@ -361,7 +380,7 @@ async def delete_file(request: Request):
     if blocked:
         detail = " · ".join(blocked)
         await log_warning("review", f"{job.debug_key} Löschen verweigert", detail)
-        return _redirect("delete_refused", name=job.filename, detail=detail)
+        return user_actions.note("delete_refused", name=job.filename, detail=detail)
 
     await log_info("review", f"{job.debug_key} Löschen beginnt (Papierkorb)",
                    f"{len(own)} Exemplar(e): {[r.location for r in own]}" + (f"; {'; '.join(notes)}" if notes else ""))
@@ -399,7 +418,7 @@ async def delete_file(request: Request):
             if local_gone and row.target_path and not row.target_path.startswith("immich"):
                 row.target_path = None
                 await session.commit()
-        return _redirect("delete_failed", name=job.filename, detail="; ".join(failed))
+        return user_actions.note("delete_failed", name=job.filename, detail="; ".join(failed))
 
     async with async_session() as session:
         row = await session.get(Job, job.id)
@@ -411,41 +430,55 @@ async def delete_file(request: Request):
         await session.commit()
 
     await log_info("review", f"Gelöscht: {debug_key}", f"{trashed} Exemplar(e) im Papierkorb")
-    return RedirectResponse(url="/review", status_code=303)
+    return None
 
 
 @router.post("/api/review/classify-all")
 async def classify_all(request: Request):
-    """Classify all review items as sourceless (batch action), one job and one commit at a time."""
+    """Classify all review items as sourceless (batch action), one job and one
+    commit at a time, in the background."""
     form = await request.form()
     category = form.get("category")
 
     if not category:
-        return RedirectResponse(url="/review", status_code=303)
+        return await _answer(request)
 
     async with async_session() as session:
-        ids = list((await session.execute(
-            select(Job.id).where(Job.status == "review", _NOT_DRY_RUN))).scalars().all())
+        jobs = (await session.execute(
+            select(Job.id, Job.debug_key).where(Job.status == "review", _NOT_DRY_RUN))).all()
+    busy = user_actions.held([key for _, key in jobs])
+    if busy:
+        return await _answer(request, user_actions.note("busy", name=busy["name"]))
+    ids = [job_id for job_id, _ in jobs]
+    action = user_actions.new("review", "classify_all",
+                              await user_actions.message("review", "batch_name", n=len(ids)),
+                              [key for _, key in jobs])
 
-    count, skipped, failed = 0, 0, []
-    for job_id in ids:
-        try:
-            problem, detail = await _classify_one(job_id, category, actor="user:review-classify-all")
-        except Exception as exc:
-            logger.exception("classify-all: job %s", job_id)
-            problem, detail = "failed", f"{type(exc).__name__}: {exc}"
-        if problem is None:
-            count += 1
-        elif problem == "no_category":
-            skipped += 1
-        elif problem != "not_found":
-            failed.append(f"#{job_id}: {detail or problem}")
+    async def work():
+        count, skipped, failed = 0, 0, []
+        for done, job_id in enumerate(ids):
+            user_actions.progress(action, done, len(ids))
+            try:
+                problem, detail = await _classify_one(job_id, category, actor="user:review-classify-all")
+            except Exception as exc:
+                logger.exception("classify-all: job %s", job_id)
+                problem, detail = "failed", f"{type(exc).__name__}: {exc}"
+            if problem is None:
+                count += 1
+            elif problem == "no_category":
+                skipped += 1
+            elif problem != "not_found":
+                failed.append(f"#{job_id}: {detail or problem}")
+        user_actions.progress(action, len(ids), len(ids))
 
-    await log_info("review", f"Batch: {count} Dateien → {category}",
-                   "; ".join(filter(None, [
-                       f"{skipped} übersprungen — Kategorie fehlt in ihrem Set" if skipped else "",
-                       f"{len(failed)} nicht abgelegt: {'; '.join(failed[:10])}" if failed else "",
-                   ])))
-    if failed:
-        return _redirect("batch_partial", tone="warning", n=len(failed), detail="; ".join(failed[:5]))
-    return RedirectResponse(url="/review", status_code=303)
+        await log_info("review", f"Batch: {count} Dateien → {category}",
+                       "; ".join(filter(None, [
+                           f"{skipped} übersprungen — Kategorie fehlt in ihrem Set" if skipped else "",
+                           f"{len(failed)} nicht abgelegt: {'; '.join(failed[:10])}" if failed else "",
+                       ])))
+        if failed:
+            return await user_actions.told("review", user_actions.note(
+                "batch_partial", "warning", n=len(failed), detail="; ".join(failed[:5])))
+        return None
+
+    return await _answer(request, action=user_actions.start(action, work))

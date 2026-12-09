@@ -1,5 +1,65 @@
 # Changelog
 
+## v3.9.0 — 2026-12-09
+
+### UI: Knöpfe mit längerer Arbeit laufen im Hintergrund
+
+Auf Live hat „Behalten“ bei 9 Video-Gruppen am 2026-12-09 zwischen 16 und
+91 Sekunden gedauert, die Gruppen waren innerhalb einer Minute angeklickt. Die
+Arbeit lief im Request des Knopfs, alle 9 nebeneinander: das Video prüfen,
+nach `reprocess/` kopieren, den Spender in den Papierkorb legen. Daneben liefen
+6 Jobs in der Verarbeitung, alle auf denselben Platten und derselben
+Datenbank. Selbst eine winzige `.log`-Datei zu löschen dauerte 2 bis 18
+Sekunden. Der Reverse Proxy gab nach 60 Sekunden auf, und die Seite sah aus,
+als sei die App abgestürzt. Sie lief aber weiter, und alle 9 Gruppen wurden
+fertig.
+
+Jetzt prüft und reserviert der Knopf nur noch, was er braucht, und antwortet
+sofort. Die Arbeit läuft im Hintergrund, eine Aktion nach der anderen
+(`user_actions.py`). Die Seite zeigt sie in der Liste „In Bearbeitung“ mit
+„läuft“ oder „wartet, 2. in der Reihe“. Die angeklickte Gruppe bleibt
+gedimmt stehen, mit dem Abzeichen „Läuft im Hintergrund …“, bis sie fertig
+ist, und verschwindet dann ohne Neuladen der Seite. Was abgelehnt wurde oder
+nicht ganz klappte, steht darüber als Hinweis. Ein zweiter Klick auf eine
+Gruppe oder Datei, an der gerade gearbeitet wird, wird abgelehnt.
+
+Umgebaut sind alle Knöpfe, die bisher im Request mit Dateien oder Immich
+arbeiteten:
+- Duplikate: „Behalten“, „Kein Duplikat“, „Alle löschen“, Duplikat löschen
+  (nur API). „Automatisch bereinigen“ reiht sich in dieselbe Warteschlange
+  ein.
+- Review: einordnen, löschen, „Alle als Sourceless ablegen“ (mit Fortschritt
+  „3 von 9“).
+- Job-Seite: Retry (Datei suchen, prüfen und kopieren bzw. aus Immich laden)
+  und Löschen. Ein fehlendes Laufwerk oder ein Job in Verarbeitung wird
+  weiterhin sofort gemeldet.
+- Verlauf: Exemplar wiederherstellen.
+- Einstellungen: „Modelle prüfen“, in einer eigenen Warteschlange, damit es
+  nicht auf Dateiaktionen wartet.
+
+Eine Duplikat-Auflösung, die ein Neustart unterbrochen hat, steht als
+„unterbrochen, wird fortgesetzt“ in der Liste. Sie wird 10 Minuten nach dem
+Start fortgesetzt, ohne dass jemand die Seite öffnen muss.
+
+Die Duplikat-Seite lädt zudem schneller: Die 10 Gruppen einer Seite werden
+gleichzeitig gelesen, und jede Datei wird nur noch einmal nachgeschlagen statt
+zweimal. Auf Dev ging eine volle Seite von 4,5 auf 2,9 Sekunden zurück.
+
+E2E US-40: zwei Gruppen „Behalten“ und ein Job löschen, wie die Seite sie
+schickt. Alle drei werden sofort beantwortet, die Gruppe steht unter „In
+Bearbeitung“, und ein zweiter Klick auf sie wird abgelehnt. Laut Systemlog
+laufen die drei nacheinander, und das Ergebnis ist dasselbe wie bisher. Die
+übrigen Tests warten jetzt auf das Ende der Aktion (`test_support/actions.py`).
+
+### Test: R-04b erwartet die Wahl aus 3.8.7
+
+`test_data_safety_immich` R-04b ging davon aus, dass „Automatisch bereinigen“
+die HEIC-Fassung ohne Datei behält und deshalb nichts löscht. Seit 3.8.7 wählt
+es ein Mitglied mit Datei (`_keep_choice`), hier das Original in Immich, und
+legt die Variante mit pHash 0 in den Papierkorb des Sets. Der Test prüft jetzt
+genau das: Behalten wird eine geprüfte Kopie, B ohne Datei wird nicht
+eingereiht, und die Variante liegt wiederherstellbar im Papierkorb.
+
 ## v3.8.7 — 2026-12-09
 
 ### Fix: Die Duplikat-Seite empfiehlt nur eine Datei, die es gibt

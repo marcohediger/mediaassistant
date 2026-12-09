@@ -55,6 +55,7 @@ MediaAssistant/
 │   ├── resources.py            # Betriebsmittel-Grenzen (ai, geo, immich, io, cpu), max_jobs
 │   ├── services.py             # Dienste der Pipeline (KI, Geocoding, Immich, Datenbank): Prüfung, Auto-Pause
 │   ├── loop_watchdog.py        # Hängt die Event-Loop > 60 s: Stacks aller Threads (faulthandler) → data/loop_stalls.log → Systemlog
+│   ├── user_actions.py         # Knöpfe mit längerer Arbeit: im Hintergrund, eine Aktion nach der anderen, /api/actions, Liste „In Bearbeitung“
 │   ├── storage.py              # Laufwerke der Sets (Eingänge, Basis-Pfade): Markierung .mediaassistant, Prüfung
 │   ├── tag_spelling.py         # Schreibweisen: Gruppen, Umlaut-Fälle, kaputte Zeichen, Übersetzung in die Sprache der Inhalte (KI)
 │   ├── content_language.py     # Sprache der Inhalte (en, de-CH): Gruppen-Namen, Prompt-Platzhalter, Geocoding-Sprache, ß → ss
@@ -148,6 +149,18 @@ laufen IMMER, auch nach Critical-Failure.
 **Regel:** Neue Eingänge, Retry-Knöpfe oder Reparaturen setzen einen Job
 auf `queued` — sie rufen nie selbst `run_pipeline`. Vor dem Umbau taten
 das fünf Stellen, und nur eine hielt die Slot-Grenze.
+
+**Regel (ab 3.9.0):** Ein Knopf, dessen Arbeit Dateien liest, kopiert,
+verschiebt oder Immich fragt, arbeitet nicht in seinem Request. Der Request
+prüft und beansprucht (atomar, wie bisher), übergibt den Rest an
+`user_actions.start()` und antwortet sofort; die Seite holt mit
+`MA.work.send()` ab und zeigt die Aktion über `MA.work.watch()` in der Liste
+„In Bearbeitung“ (`_work.html`). Die Aktionen einer Spur (`files`, `ai`)
+laufen eine nach der anderen. Live am 2026-12-09: neun Video-Gruppen
+„Behalten“ liefen in ihren Requests nebeneinander, je 16–91 s; der Reverse
+Proxy gab nach 60 s auf, die Seite sah abgestürzt aus. Tests über HTTP
+warten mit `test_support/actions.py` (`post_form`, `wait_actions`), Tests im
+selben Prozess mit `settle()`.
 
 ## Konventionen
 
@@ -404,6 +417,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-37: Datenbank ausgelastet** | Schreibsperre der Datenbank während IA-08 bzw. ausserhalb eines Moduls (kurze Wartezeit nur im Testprozess) → Job wartet, Lauf unvollendet geschlossen, nichts nach `error/`; danach läuft er durch; Prüfung und Auto-Pause mit Health-Watcher |
 | **US-38: Datei eines Fehler-Jobs neu eingelesen** | Job auf „Fehler“, Datei noch im Eingang → Scanner liest sie als neuen Job ein, dazu eine bytegleiche Kopie aus einem anderen Ordner → keiner wird Duplikat des Fehler-Jobs, die Kopie läuft durch, die neu eingelesene ist ihr Duplikat; Retry des Fehler-Jobs nennt den neuen Job |
 | **US-39: Empfehlung nur mit Datei** | Duplikat-Gruppe, deren Original ein Fehler-Job ohne Datei ist, gleiche Bilddaten → die Seite empfiehlt und „Automatisch bereinigen“ wählt ein Mitglied mit Datei (`_keep_choice`); Behalten legt ab, das Original ohne Datei wird gelöscht |
+| **US-40: Knöpfe im Hintergrund** | Zwei Gruppen „Behalten“ und ein Job löschen, wie die Seite sie schickt → sofort beantwortet, die Gruppe steht unter „In Bearbeitung“, zweiter Klick auf sie abgelehnt (`keep_busy`), die drei Aktionen laufen nacheinander (Systemlog), Ergebnis wie bisher |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |

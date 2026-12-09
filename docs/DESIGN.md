@@ -368,6 +368,27 @@ Einheit: `<span class="ui-stat-value">179<span class="ui-stat-unit">/Std</span><
 <div class="ui-empty-inline">{I:key}<span>Keine Tokens vorhanden.</span></div>
 ```
 
+### In Bearbeitung (Arbeit im Hintergrund)
+Was ein Knopf gestartet hat und noch läuft (`user_actions.py`). Einmal pro
+Seite über `{% from "_work.html" import work_panel with context %}` und
+`{{ work_panel('id') }}`; `MA.work.watch()` (app.js) füllt die Liste, fragt
+`/api/actions` (bzw. die Seite ihre eigene Adresse) ab und blendet sie aus,
+solange nichts läuft. Hinweise fertiger Aktionen kommen als `ui-alert` in
+`#<id>-notices`.
+```html
+<div class="ui-card ui-work"><div class="ui-card-body">
+  <p class="ui-work-title">{I:loader spin}<strong>In Bearbeitung</strong><span class="ui-count ui-work-count">2</span></p>
+  <ul class="ui-work-list">
+    <li class="ui-work-item is-running">{I:loader spin}<span class="ui-work-name">IMG_4479.MOV</span>
+      <span class="ui-work-what">Behalten</span><span class="ui-work-state">läuft</span></li>
+    <li class="ui-work-item is-waiting">{I:clock}<span class="ui-work-name">IMG_4481.MOV</span>
+      <span class="ui-work-what">Behalten</span><span class="ui-work-state">wartet, 2. in der Reihe</span></li>
+  </ul></div></div>
+```
+Zustände `is-running`, `is-waiting`, `is-interrupted` (Duplikat-Gruppe, die
+ein Neustart unterbrochen hat). Das Element, an dem gearbeitet wird, bleibt
+stehen, gedimmt mit `aria-busy="true"`, bis die Aktion fertig ist.
+
 ### Hinweis / Banner
 ```html
 <div class="ui-alert is-warning" role="status">

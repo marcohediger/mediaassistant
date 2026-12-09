@@ -56,6 +56,7 @@ from config import config_manager
 from database import async_session
 from models import Job, LibraryCategory, ProcessingSet, SortingRule, SystemLog
 from sets import seed_set_defaults
+from test_support.actions import settle
 from test_support.invariants import FileGuard, check_no_file_lost, delete_test_jobs, is_under, sha256_file
 from test_support.seed import seed_results
 
@@ -469,6 +470,7 @@ async def test_r07():
         raise Precondition(f"B liegt nicht am Testlauf-Pfad: B={jb.status} {jb.target_path}, D={jd1.target_path}")
     guard = FileGuard([box.root], own=[d1_src]).snapshot()
     await review.delete_file(FakeRequest(debug_key=jd1.debug_key))
+    await settle()  # the endpoint runs the work in the background (user_actions)
     res = await check_no_file_lost([b], guard=guard, search_roots=[box.root])
     report(risk, "R-07b B's Datei überlebt das Löschen des Testlauf-Jobs", res.ok, res.summary())
     jd1 = await get_job(d1)
@@ -495,6 +497,7 @@ async def test_r07():
         raise Precondition(f"B2/D2 nicht wie erwartet: B2={jb2.target_path}, D2={jd2.status} {jd2.target_path}")
     guard = FileGuard([box.root], own=[d2_src], may_create=[box.lib]).snapshot()
     await review.classify_file(FakeRequest(debug_key=jd2.debug_key, category="personliches_foto"))
+    await settle()  # the endpoint runs the work in the background (user_actions)
     res = await check_no_file_lost([b2], guard=guard, search_roots=[box.root])
     report(risk, "R-07c B2 behält seine Datei nach dem Klassifizieren des Testlauf-Jobs", res.ok, res.summary())
     jd2 = await get_job(d2)
@@ -1311,6 +1314,7 @@ async def test_r02():
     c = await create_job(p, set_id=set_id, inbox=box.inbox, status="queued")
     guard = FileGuard([box.root], own=[jr.target_path]).snapshot()
     await review.delete_file(FakeRequest(debug_key=jr.debug_key))
+    await settle()  # the endpoint runs the work in the background (user_actions)
     res = await check_no_file_lost([c], guard=guard, search_roots=[box.root])
     report(risk, "R-02a C's Datei überlebt das Review-Löschen von R", res.ok, res.summary())
     actual(f"R → {(await get_job(r)).status}; C.original_path={where(p)} existiert: {os.path.exists(p)}.")
@@ -1331,6 +1335,7 @@ async def test_r02():
     c2 = await create_job(p, set_id=set_id, inbox=box.inbox, status="queued")
     guard = FileGuard([box.root], own=[jd.target_path, jd.target_path + ".log"]).snapshot()
     await api_mod.delete_job_endpoint(jd.debug_key)
+    await settle()  # the delete runs in the background (user_actions)
     res = await check_no_file_lost([c2], guard=guard, search_roots=[box.root])
     report(risk, "R-02b C2's Datei überlebt das Löschen von Job D", res.ok, res.summary())
     actual(f"D-Zeile {'gelöscht' if await get_job(d) is None else 'vorhanden'}; C2.original_path="

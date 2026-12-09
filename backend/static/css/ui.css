@@ -828,6 +828,38 @@ a.ui-stat:focus-visible { outline: none; box-shadow: var(--ui-focus-ring); }
     .ui-alert-actions { flex-basis: 100%; padding-left: calc(16px + 0.7rem); }
 }
 
+/* ═══ 20b Work in the background ═══════════════════════════════════
+   What a button started and still runs (user_actions.py); filled by
+   MA.work.watch() in app.js, hidden while nothing runs.
+   <div class="ui-card ui-work"><div class="ui-card-body">
+     <p class="ui-work-title">{I:loader spin}<strong>In Bearbeitung</strong><span class="ui-count">2</span></p>
+     <ul class="ui-work-list"><li class="ui-work-item is-running">{I:loader spin}
+       <span class="ui-work-name">IMG_4479.MOV</span><span class="ui-work-what">Behalten</span>
+       <span class="ui-work-state">läuft</span></li></ul></div></div> */
+.ui-work, .ui-work-notices { margin: 0 0 1.25rem; }
+.ui-work[hidden] { display: none; }
+.ui-work-title {
+    display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.6rem;
+    font-size: var(--ui-fs-base); color: var(--text);
+}
+.ui-work-title > .ui-i { color: var(--ui-info-text); }
+.ui-work-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.ui-work-item {
+    display: flex; align-items: center; gap: 0.5rem; min-width: 0;
+    font-size: var(--ui-fs-sm); color: var(--text-muted);
+}
+.ui-work-item > .ui-i { flex: none; }
+.ui-work-item.is-running > .ui-i { color: var(--ui-info-text); }
+.ui-work-item.is-interrupted > .ui-i { color: var(--warning); }
+.ui-work-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
+.ui-work-what, .ui-work-state { flex: none; white-space: nowrap; }
+.ui-work-what::before, .ui-work-state::before { content: "·"; margin-right: 0.5rem; }
+.ui-work-notices:empty { display: none; }
+@media (max-width: 600px) {
+    .ui-work-item { flex-wrap: wrap; }
+    .ui-work-name { flex-basis: calc(100% - 1.5rem); }
+}
+
 /* ═══ 21 Toast ══════════════════════════════════════════════════════
    One fixed .ui-toast-region per page (aria-live="polite"); add
    .ui-toast children and .is-shown after one frame for the transition. */
