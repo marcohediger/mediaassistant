@@ -552,6 +552,9 @@ Zeile mit Bild (Review):
   </div>
 </div>
 ```
+Ein Satz im Menü (warum die Einträge aus sind): `<p class="ui-menu-note">…</p>`,
+darunter `ui-menu-sep`. Ein Knopf, dessen Einträge gerade nichts tun können,
+bleibt stehen und erklärt es so, statt zu verschwinden.
 
 ### Dialog
 ```html

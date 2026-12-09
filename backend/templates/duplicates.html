@@ -15,18 +15,24 @@
         <p class="ui-page-sub">{{ d.subtitle }}</p>
     </div>
     <div class="ui-page-actions">
-        {% if exact_groups > 0 %}
+        {# Shown while there are groups at all: with none that may be cleaned
+           automatically the menu says why, instead of the button vanishing. #}
+        {% if total_groups %}
         <div class="ui-menu-wrap">
             <button type="button" class="ui-btn ui-btn-secondary" aria-haspopup="menu" aria-expanded="false" aria-controls="dp-clean-menu">
                 {{ icon('sparkles') }}{{ d.clean_auto }}{{ icon('chevron-down', 14) }}
             </button>
             <div class="ui-menu dp-menu" id="dp-clean-menu" role="menu" hidden>
+                {% if not exact_groups %}
+                <p class="ui-menu-note" id="dp-clean-none">{{ d.clean_none }}</p>
+                <div class="ui-menu-sep" role="separator"></div>
+                {% endif %}
                 <button type="button" class="ui-menu-item" role="menuitem" data-batch-page="{{ current_page }}"
                         data-confirm-text="{{ d.batch_confirm }}"{% if not page_exact_groups %} disabled{% endif %}>
                     {{ icon('list') }}{{ d.clean_page }}<span class="ui-count">{{ page_exact_groups }}</span>
                 </button>
                 <button type="button" class="ui-menu-item" role="menuitem" data-batch-page="0"
-                        data-confirm-text="{{ d.batch_all_confirm | replace('{n}', exact_groups | string) }}">
+                        data-confirm-text="{{ d.batch_all_confirm | replace('{n}', exact_groups | string) }}"{% if not exact_groups %} disabled{% endif %}>
                     {{ icon('layers') }}{{ d.clean_all }}<span class="ui-count">{{ exact_groups }}</span>
                 </button>
             </div>

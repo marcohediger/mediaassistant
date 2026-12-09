@@ -1,5 +1,24 @@
 # Changelog
 
+## v3.9.1 — 2026-12-09
+
+### UI: „Automatisch bereinigen“ verschwindet nicht mehr
+
+Auf Live waren nach dem Bereinigen noch 51 Duplikat-Gruppen übrig, alle
+ähnliche Bilder oder Videos. Die darf „Automatisch bereinigen“ nicht anfassen,
+weil man sie selbst vergleichen muss. Die Seite blendete den Knopf dann ganz
+aus, und oben rechts stand nur noch „…“. Das sah aus, als fehle ein Knopf.
+
+Jetzt bleibt der Knopf stehen, solange es Gruppen gibt. Lässt sich keine
+automatisch bereinigen, sagt das sein Menü: „Übrig sind ähnliche Bilder und
+Videos. Bitte selbst vergleichen und eine Datei behalten.“ Beide Einträge sind
+dann aus. Ohne Gruppen gibt es den Knopf weiterhin nicht. Neu im
+Design-System: `ui-menu-note`, ein Satz im Menü.
+
+Reproducer `test_dup_page_errors.py` Teil A: Seite mit 51 Gruppen und keiner
+zum Bereinigen. Vor dem Fix fehlte der Knopf, jetzt sind Knopf und Hinweis da
+und beide Einträge aus. Mit Gruppen zum Bereinigen gibt es keinen Hinweis.
+
 ## v3.9.0 — 2026-12-09
 
 ### UI: Knöpfe mit längerer Arbeit laufen im Hintergrund

@@ -24,13 +24,16 @@ Four reports from the live system (3.0.1):
      with its own message (keep_kept_trashed: restore it in Immich or keep
      another picture), nothing deleted; after a restore in Immich the same
      click resolves the group.
+  A  "Automatisch bereinigen" with no group it may clean (live 2026-12-09:
+     51 groups, all similar or videos): the button stays, its menu says why
+     and both entries are off; without any group there is no button.
 
 Jobs carry debug keys MA-2099-… (never the counter's year), their files lie
 in a sandbox under /app/data (not scanned by the filewatcher); the pipeline
 is paused while the test runs. Cleanup in finally: jobs with their register
 rows (delete_test_jobs), the config keys, the sandbox, the uploaded assets.
 
-Run via:  docker exec mediaassistant-dev python /app/test_dup_page_errors.py [L P M C V T]
+Run via:  docker exec mediaassistant-dev python /app/test_dup_page_errors.py [L P M C V T A]
 """
 import asyncio
 import os
@@ -602,8 +605,47 @@ async def cleanup():
     shutil.rmtree(SANDBOX, ignore_errors=True)
 
 
+# ──────────────────────────────────────────────────────────────
+# A: "Automatisch bereinigen" stays when nothing can be cleaned
+# ──────────────────────────────────────────────────────────────
+async def test_clean_button(ctx):
+    """Live 2026-12-09: 51 groups, all similar pictures and videos — the
+    button "Automatisch bereinigen" vanished and the user took it for a lost
+    button. It stays while there are groups; with none that may be cleaned
+    automatically its menu says why and both entries are off."""
+    print("\n── A: «Automatisch bereinigen» ohne Gruppe zum Bereinigen ──")
+    import json
+    from starlette.requests import Request
+    from template_engine import render
+
+    async def page(total, exact, page_exact):
+        request = Request({"type": "http", "method": "GET", "path": "/duplicates", "headers": [],
+                           "query_string": b""})
+        resp = await render(request, "duplicates.html", {
+            "groups": [], "total_groups": total, "exact_groups": exact, "page_exact_groups": page_exact,
+            "skip_confirm": True, "current_page": 1, "total_pages": 1, "per_page": 10, "page_numbers": [1],
+            "notice": None, "work": {"pending": [], "finished": [], "seq": 0}})
+        return resp.body.decode()
+
+    texts = [json.load(open(f"/app/i18n/{lang}.json", encoding="utf-8"))["duplicates"]["clean_none"]
+             for lang in ("de", "en")]
+    html_text = await page(51, 0, 0)
+    menu = html_text[html_text.find('id="dp-clean-menu"'):html_text.find('id="dp-more-menu"')]
+    check("A-01 51 Gruppen, keine zum Bereinigen: der Knopf ist da", 'aria-controls="dp-clean-menu"' in html_text)
+    check("A-02 sein Menü sagt warum (ähnliche Bilder und Videos selbst vergleichen)",
+          'id="dp-clean-none"' in menu and any(t in menu for t in texts)
+          and "Videos" in texts[0] and "selbst vergleichen" in texts[0] and "videos" in texts[1], menu[:300])
+    check("A-03 beide Einträge aus", menu.count("disabled") == 2, f"{menu.count('disabled')}× disabled")
+    html_text = await page(51, 3, 1)
+    menu = html_text[html_text.find('id="dp-clean-menu"'):html_text.find('id="dp-more-menu"')]
+    check("A-04 mit Gruppen zum Bereinigen: kein Hinweis, Einträge an",
+          'id="dp-clean-none"' not in menu and "disabled" not in menu, menu[:200])
+    html_text = await page(0, 0, 0)
+    check("A-05 ohne Gruppen: kein Knopf", 'aria-controls="dp-clean-menu"' not in html_text)
+
+
 SECTIONS = {"L": test_lightbox, "P": test_public_link, "M": test_retry_message, "C": test_cleanup,
-            "V": test_video_previews, "T": test_kept_in_trash}
+            "V": test_video_previews, "T": test_kept_in_trash, "A": test_clean_button}
 
 
 async def main():

@@ -1143,6 +1143,11 @@ button.ui-thumb-media, a.ui-thumb-media { width: 100%; padding: 0; border: 0; cu
 .ui-menu-item.is-danger:hover { background: var(--ui-danger-soft); }
 .ui-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
 .ui-menu-sep { height: 1px; margin: 0.35rem 0.25rem; background: var(--ui-line); }
+/* A line of text in a menu: why its items are off, what is about to happen */
+.ui-menu-note {
+    margin: 0; padding: 0.4rem 0.65rem; max-width: 22rem;
+    font-size: var(--ui-fs-sm); line-height: 1.45; color: var(--text-muted);
+}
 
 dialog.ui-dialog {
     width: min(30rem, calc(100vw - 2rem)); max-width: none; max-height: min(90vh, calc(100dvh - 2rem));
