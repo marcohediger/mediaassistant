@@ -10,6 +10,7 @@ from sets import migrate_to_sets
 from filewatcher import start_filewatcher
 from fileops import trash_maintenance
 from health_watcher import start_health_watcher
+import loop_watchdog
 from recovery import reconcile_file_operations
 from routers import dashboard, setup, settings, logs, api, duplicates, review, diagnostics, tools, processing_sets, history, reruns
 
@@ -63,12 +64,14 @@ async def lifespan(app: FastAPI):
     watcher_task = asyncio.create_task(_supervise("filewatcher", _start_processing(shutdown_event)))
     health_task = asyncio.create_task(_supervise("health_watcher", start_health_watcher(shutdown_event)))
     trash_task = asyncio.create_task(_supervise("papierkorb", trash_maintenance(shutdown_event)))
+    stall_task = asyncio.create_task(_supervise("loop_watchdog", loop_watchdog.run(shutdown_event)))
     yield
     shutdown_event.set()
     watcher_task.cancel()
     health_task.cancel()
     trash_task.cancel()
-    for t in (watcher_task, health_task, trash_task):
+    stall_task.cancel()
+    for t in (watcher_task, health_task, trash_task, stall_task):
         try:
             await t
         except asyncio.CancelledError:

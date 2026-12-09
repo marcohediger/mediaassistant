@@ -1,5 +1,32 @@
 # Changelog
 
+## v3.8.6 — 2026-12-09
+
+### Diagnose: Wächter für eine hängende App
+
+Auf Live schrieb die App am 2026-12-09 ab 10:13 Uhr vier Minuten lang keine
+einzige Zeile mehr, auch nicht den minütlichen Immich-Abruf. Um 10:17 endete
+der Prozess mit Exit-Code 0, Docker startete ihn neu. Es war kein
+Speicher-Kill (`OOMKilled: false`), und niemand hatte den Container von Hand
+neu gestartet. Die Platten waren zu der Zeit sehr langsam: Ein Drohnen-Video
+wurde kopiert, ein JPG zu verschieben dauerte 45 Sekunden. Wo die App hing,
+stand nirgends.
+
+Jetzt meldet sich die Event-Loop alle 5 Sekunden beim `faulthandler` von
+Python. Kommt sie 60 Sekunden lang nicht dazu, schreibt dessen eigener
+C-Thread die Stacks aller Threads in `data/loop_stalls.log`, und wiederholt
+das jede Minute, solange sie hängt. Das funktioniert auch, wenn ein C-Aufruf
+den Interpreter blockiert oder die Ausgabe ins Docker-Log steht. Läuft die
+Loop wieder, kommt „App hing … s (Event-Loop blockiert)“ mit den Stacks ins
+Systemlog. Endet der Prozess während des Hängens, kommt die Meldung beim
+nächsten Start („App hing vor dem letzten Neustart“). Beim nächsten Hänger
+steht also im Log, in welchem Aufruf die App stand.
+
+Getestet mit `test_loop_watchdog.py` (echter `faulthandler`, echtes
+Systemlog): blockierte Loop mit Name der blockierenden Funktion, Abzug eines
+beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei
+normaler Loop.
+
 ## v3.8.5 — 2026-12-09
 
 ### Fix: Eine neu eingelesene Datei ist kein Duplikat ihres alten Fehler-Jobs

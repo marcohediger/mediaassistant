@@ -54,6 +54,7 @@ MediaAssistant/
 │   ├── reruns.py               # Aufträge „Neu ausführen": anlegen, Feeder, verfolgen, abbrechen
 │   ├── resources.py            # Betriebsmittel-Grenzen (ai, geo, immich, io, cpu), max_jobs
 │   ├── services.py             # Dienste der Pipeline (KI, Geocoding, Immich, Datenbank): Prüfung, Auto-Pause
+│   ├── loop_watchdog.py        # Hängt die Event-Loop > 60 s: Stacks aller Threads (faulthandler) → data/loop_stalls.log → Systemlog
 │   ├── storage.py              # Laufwerke der Sets (Eingänge, Basis-Pfade): Markierung .mediaassistant, Prüfung
 │   ├── tag_spelling.py         # Schreibweisen: Gruppen, Umlaut-Fälle, kaputte Zeichen, Übersetzung in die Sprache der Inhalte (KI)
 │   ├── content_language.py     # Sprache der Inhalte (en, de-CH): Gruppen-Namen, Prompt-Platzhalter, Geocoding-Sprache, ß → ss
@@ -306,6 +307,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung (`maintenance_results`, #57) über die Diagnose-API: begrenzte Listen, Vorschau „Schreibweisen zusammenführen“ über `?task=`, „Verwaiste aufräumen“ mit Grund und `?status=orphan&since=`, nach einem Neustart der App noch da, Zugriff nur mit Token; zu Unrecht Verwaiste (W: leeres Ziel mit Asset, von MA gesperrt, Zurückholen); Teile wählbar | `docker exec mediaassistant-dev python /app/test_maintenance_results.py [B T O R A W]` |
 | `backend/test_ffmpeg_input.py` | ffmpeg/ffprobe nur mit den Demuxern der Video-Container (`-format_whitelist`, `inputs/common.py` `FFMPEG_VIDEO_INPUT`): echte Videos aller Container durch IA-01, IA-04 und die Vorschau (F1), DASH-Manifest als `.mp4` erreicht libxml2 nicht (F2, CVE-2026-6653) | `docker exec mediaassistant-dev python /app/test_ffmpeg_input.py [F1 F2]` |
 | `backend/test_storage.py` | Fehlendes Laufwerk (`storage.py`): Regeln der Markierung, `fileops` verweigert vor dem Intent, Prüfen markiert nichts als fehlend, Abgleich lässt offen, Watchdog, Parken aus „Review", Retry, Scanner, Pause von Hand, Knopf „neu markieren", Wartung „Verwaiste aufräumen" und „Erledigte Duplikat-Fehler aufräumen" ohne Laufwerk; Teile wählbar | `docker exec mediaassistant-dev python /app/test_storage.py [S1 … S12]` |
+| `backend/test_loop_watchdog.py` | Wächter der Event-Loop (`loop_watchdog.py`): blockierte Loop → Stacks aller Threads mit der blockierenden Funktion im Systemlog, Abzug eines beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei normaler Loop | `docker exec mediaassistant-dev python /app/test_loop_watchdog.py` |
 
 ### KI für Testläufe: Modell von Live oder externe schnelle KI
 
