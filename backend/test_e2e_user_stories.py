@@ -33,6 +33,7 @@ Stories:
   US-30: Sprache der Inhalte: Deutsch (Schweiz) ohne ß, dann Englisch; alter Job veraltet
   US-36: Duplikat-Gruppe ganz löschen („Alle löschen“): nur die gezeigten Dateien, alles in einen Papierkorb
   US-37: Datenbank ausgelastet → Job wartet, Pipeline pausiert, kein Fehler
+  US-38: Datei eines Fehler-Jobs neu eingelesen → kein Duplikat des Fehler-Jobs
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -2941,6 +2942,70 @@ async def test_us37_database_busy():
               and await config_manager.get("pipeline.paused") is False, f"{reason}")
 
 
+# ══════════════════════════════════════════════════════════════
+# US-38: Datei eines Fehler-Jobs neu eingelesen
+# ══════════════════════════════════════════════════════════════
+async def test_us38_reread_file_of_error_job():
+    """US-38: a job crashed (status error), its file stayed in the inbox; the
+    scanner read it in again as a new job, and a byte-identical copy came
+    from another folder (live 2026-12-05/07, CIMG7177.JPG: MA-2026-72281,
+    -77146, -76543). Neither new job may become a duplicate of the error
+    job: the file at its old path is the new job's now. The copy goes
+    through, the re-read file is a duplicate of the copy, nothing is lost."""
+    print("\n-- US-38: Datei eines Fehler-Jobs neu eingelesen -> kein Duplikat des Fehler-Jobs --")
+    import worker
+    from database import async_session
+    from inputs.common import create_job_safe
+    from models import Job
+    from sqlalchemy import update
+    from test_support.invariants import check_no_file_lost
+    async with RerunStage():
+        set_id = await e2e_set("us38", target_mode="library", write_mode="direct")
+        for sub in ("Reise", "Diashow"):
+            os.makedirs(f"{INBOX}/us38/{sub}", exist_ok=True)
+        path = noise_jpg(f"{INBOX}/us38/Reise/__e2e_us38_{TS}.jpg")
+        copy = f"{INBOX}/us38/Diashow/__e2e_us38_{TS}.jpg"
+        shutil.copy2(path, copy)
+        CLEANUP_FILES.extend([path, copy])
+        digest = sha256(path)
+
+        async def new_job(p):
+            job = await create_job_safe(filename=os.path.basename(p), original_path=p, source_label="E2E-Test",
+                                        source_inbox_path=INBOX, set_id=set_id, file_hash=digest)
+            CLEANUP_JOBS.append(job.id)
+            return job
+        crashed = await new_job(path)
+        # The crash before 3.8.4: status error, the file left in the inbox.
+        async with async_session() as s:
+            await s.execute(update(Job).where(Job.id == crashed.id).values(
+                status="error", error_message="Pipeline-Crash: OperationalError: database is locked"))
+            await s.commit()
+        reread = await new_job(path)
+        diashow = await new_job(copy)
+        with replaced_step("IA-05", ai_stand_in()):
+            await worker._run_job(diashow.id, diashow.filename, diashow.debug_key)
+            await worker._run_job(reread.id, reread.filename, reread.debug_key)
+        c, b = await get_job(diashow.id), await get_job(reread.id)
+        CLEANUP_FILES.extend([c.target_path or "", b.target_path or ""])
+
+        def original_of(j):
+            return ((j.step_result or {}).get("IA-02") or {}).get("original_debug_key")
+        check("US38-01 Kopie aus dem anderen Ordner: kein Duplikat des Fehler-Jobs, normal abgelegt",
+              c.status in ("done", "review") and original_of(c) is None and os.path.isfile(c.target_path or ""),
+              f"{c.status} original={original_of(c)} {c.target_path}")
+        check("US38-02 neu eingelesene Datei: Duplikat der Kopie, nicht des Fehler-Jobs",
+              b.status == "duplicate" and original_of(b) == diashow.debug_key,
+              f"{b.status} original={original_of(b)} (Fehler-Job {crashed.debug_key}, Kopie {diashow.debug_key})")
+        res = await check_no_file_lost([diashow.id, reread.id])
+        check("US38-03 Invariante: keine Datei verloren", res.ok, res.summary())
+        from pipeline import reset_job_for_retry
+        retried = await reset_job_for_retry(crashed.id)
+        a = await get_job(crashed.id)
+        check("US38-04 Retry des Fehler-Jobs nennt den Job, der die Datei neu eingelesen hat",
+              not retried and a.status == "error" and reread.debug_key in (a.error_message or "")
+              and "nichts verloren" in (a.error_message or ""), f"{a.status} {(a.error_message or '')[:300]}")
+
+
 async def test_us24_immich_down():
     print("\n-- US-24: Immich nicht erreichbar --")
     await service_story("US24", "Immich", ConfigStage(immich__url="http://127.0.0.1:9"),
@@ -3470,6 +3535,7 @@ async def main():
         test_us35_damaged_tags,
         test_us36_delete_group,
         test_us37_database_busy,
+        test_us38_reread_file_of_error_job,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

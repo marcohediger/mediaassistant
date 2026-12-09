@@ -400,6 +400,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-35: Kaputte Tags ohne Lösung** | Eines von Hand berichtigt (→), beim anderen die Bilder neu getaggt (↻): Auftrag „Neu ausführen“, Tag nur beim Bild mit Job entfernt, IA-05 neu |
 | **US-36: Duplikat-Gruppe ganz löschen** | Drei gleiche Dateien → „Alle löschen“ → gewachsene Gruppe abgelehnt, sonst alle Jobs `deleted`, Bild im Papierkorb von Immich, Kopien im Papierkorb des Sets, Gruppe weg von der Seite |
 | **US-37: Datenbank ausgelastet** | Schreibsperre der Datenbank während IA-08 bzw. ausserhalb eines Moduls (kurze Wartezeit nur im Testprozess) → Job wartet, Lauf unvollendet geschlossen, nichts nach `error/`; danach läuft er durch; Prüfung und Auto-Pause mit Health-Watcher |
+| **US-38: Datei eines Fehler-Jobs neu eingelesen** | Job auf „Fehler“, Datei noch im Eingang → Scanner liest sie als neuen Job ein, dazu eine bytegleiche Kopie aus einem anderen Ordner → keiner wird Duplikat des Fehler-Jobs, die Kopie läuft durch, die neu eingelesene ist ihr Duplikat; Retry des Fehler-Jobs nennt den neuen Job |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -851,6 +852,7 @@ Mantra:
 | Fremdes Immich-Asset hätte gelöscht werden können | `safe_upload_asset` rief bei einem Duplikat `delete_asset(force=True)` auf die **bestehende** Asset-ID. Seither wird `status` gelesen und `orphan_id` nur bei `status != "duplicate"` gesetzt. | v2.32.5 |
 | Tag-Entfernung meldete Erfolg, war aber unvollständig | `list_tag_assets` folgte nur `nextCursor`; ältere Instanzen liefern nur `nextPage`. Es wurden je Tag nur die ersten 1000 Zuordnungen entfernt. | v2.32.16 |
 | `MA-2026-72262` … `-72292` | Grosse Kopie in den Eingang auf denselben Platten: Schreibzugriffe der Datenbank warteten über 10 min, 23 Jobs endeten als Fehler („database is locked“, „locking protocol“) | v3.8.4 |
+| `MA-2026-72281` (CIMG7177.JPG) und 9 weitere | Datei eines Fehler-Jobs neu eingelesen; IA-02 prüfte beim Original nur „liegt an seinem Pfad eine Datei“ — die des neuen Jobs. Neuer Job wurde Duplikat seiner eigenen Datei, Retry des alten Jobs fand nichts | v3.8.5 |
 
 Weitere Details siehe `CHANGELOG.md`.
 

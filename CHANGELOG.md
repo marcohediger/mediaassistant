@@ -1,5 +1,41 @@
 # Changelog
 
+## v3.8.5 — 2026-12-09
+
+### Fix: Eine neu eingelesene Datei ist kein Duplikat ihres alten Fehler-Jobs
+
+Auf Live liessen sich 10 Jobs der grossen Kopie vom 2026-12-05
+(`MA-2026-72268` … `-72291`, Fotos und AVI-Videos) nicht erneut versuchen:
+„Datei nicht auffindbar — Kein geprüftes Exemplar dieses Jobs gefunden
+(weder lokal noch in Immich)“. Die Dateien waren nicht verloren. Sie lagen
+bytegleich in `error/duplicates/`, bei neueren Jobs.
+
+So kam es dazu: Die Jobs waren bei der Überlastung abgestürzt (vor 3.8.4 als
+Fehler), die Datei blieb im Eingang. Der Scanner liest eine Datei im Eingang,
+deren Job auf „Fehler“ steht, als neuen Job ein. Der neue Job übernimmt dabei
+im Register den Platz der Datei. IA-02 prüfte beim Original aber nur, ob an
+seinem Pfad eine Datei liegt. Das war die Datei des neuen Jobs selbst. So
+wurde der neue Job zum exakten Duplikat des Fehler-Jobs, und seine Datei kam
+nach `error/duplicates/`. Dasselbe geschah einer bytegleichen Kopie aus einem
+anderen Ordner. Der Fehler-Job hatte keine Datei mehr, jeder Retry scheiterte.
+
+Jetzt zählt ein Original nur, wenn das Register den Platz seiner Datei keinem
+anderen Job gibt, mit dem es ihn nicht teilt. Das gilt für exakte Treffer,
+RAW+JPG-Paare und ähnliche Bilder. Erkannt wird weiterhin nach Inhalt
+(SHA-256, pHash), nie nach dem Dateinamen. Ein Retry, dessen Datei inzwischen
+ein anderer Job eingelesen hat, nennt diesen Job: „Die Datei wurde als MA-…
+neu eingelesen und gehört jetzt diesem Job — nichts verloren, dieser Job kann
+gelöscht werden.“
+
+Für Live: Auf der Duplikat-Seite bei diesen Gruppen den neueren Job von Hand
+„Behalten“, danach die 10 Fehler-Jobs löschen.
+
+Reproducer E2E US-38: ein Job auf „Fehler“ mit der Datei noch im Eingang, der
+Scanner liest sie neu ein, dazu eine bytegleiche Kopie aus einem anderen
+Ordner. Vor dem Fix rot wie auf Live, beide neuen Jobs Duplikate des
+Fehler-Jobs. Danach grün: Die Kopie läuft durch, die neu eingelesene Datei
+ist ihr Duplikat, keine Datei verloren, und der Retry nennt den neuen Job.
+
 ## v3.8.4 — 2026-12-05
 
 ### Fix: Eine ausgelastete Datenbank macht keine Jobs mehr zu Fehlern

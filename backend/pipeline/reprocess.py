@@ -525,13 +525,36 @@ def _duplicate_hint(original: DuplicateOriginal) -> str:
             "vor dem Löschen vergleichen.")
 
 
-def missing_source_message(notes: list[str], original: DuplicateOriginal | None = None) -> str:
+async def reread_as(job) -> str | None:
+    """The job that read this job's file in again: the inbox scanner makes a
+    new job for a file whose job ended in error, and that job takes the place
+    over in the register (fileops.register_existing take_over). Its debug
+    key, else None."""
+    async with async_session() as session:
+        mine = (await session.execute(select(FileCopy.id, FileCopy.location).where(
+            FileCopy.job_id == job.id, FileCopy.state == "moved"))).all()
+        for copy_id, location in mine:
+            key = (await session.execute(
+                select(Job.debug_key).join(FileCopy, FileCopy.job_id == Job.id).where(
+                    FileCopy.location == location, FileCopy.job_id != job.id, FileCopy.id > copy_id)
+                .order_by(FileCopy.id).limit(1))).scalar()
+            if key:
+                return key
+    return None
+
+
+def missing_source_message(notes: list[str], original: DuplicateOriginal | None = None,
+                           reread: str | None = None) -> str:
     """Error of a retry that found no verified copy of the job's own content.
     `original`: the duplicate's original that holds the matched content now
-    (duplicate_original), named so nobody searches for a lost file."""
+    (duplicate_original); `reread`: the job that read the file in again
+    (reread_as) — named so nobody searches for a lost file."""
     message = "Datei nicht auffindbar — Retry abgebrochen. "
     if original is not None:
         message += _duplicate_hint(original)
+    elif reread is not None:
+        message += (f"Kein eigenes Exemplar. Die Datei wurde als {reread} neu eingelesen und gehört jetzt "
+                    "diesem Job — nichts verloren, dieser Job kann gelöscht werden.")
     else:
         message += "Kein geprüftes Exemplar dieses Jobs gefunden (weder lokal noch in Immich)."
     if notes:

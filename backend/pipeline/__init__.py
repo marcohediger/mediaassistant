@@ -186,7 +186,7 @@ async def _run_pipeline(job_id: int):
             if not ok:
                 original = await _duplicate_original(job)
                 job.status = "error"
-                job.error_message = reprocess.missing_source_message(notes, original)
+                job.error_message = reprocess.missing_source_message(notes, original, await _reread_as(job))
                 await runs.set_values(session, job, clear_params=True)
                 job.completed_at = datetime.now()
                 await session.commit()
@@ -485,6 +485,15 @@ async def _duplicate_original(job):
         return None
 
 
+async def _reread_as(job):
+    """reprocess.reread_as for the same error message; a failure only costs the hint."""
+    try:
+        return await reprocess.reread_as(job)
+    except Exception:
+        logger.exception("%s: job that read the file in again not checked", job.debug_key)
+        return None
+
+
 async def _prepare_retry(session, job_id: int, actor: str, before: str) -> bool:
     """reset_job_for_retry after a successful claim (job is 'processing',
     `before` its status until then)."""
@@ -512,7 +521,7 @@ async def _prepare_retry(session, job_id: int, actor: str, before: str) -> bool:
         # MA-2026-56483: the photo was in Immich, as the original's asset).
         original = await _duplicate_original(job)
         job.status = "error"
-        job.error_message = reprocess.missing_source_message(notes, original)
+        job.error_message = reprocess.missing_source_message(notes, original, await _reread_as(job))
         job.retry_count = 0
         if not reprocess._is_immich_target(job.target_path):
             job.target_path = None

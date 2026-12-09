@@ -163,13 +163,28 @@ def _phash_from_preview(filepath: str) -> str | None:
 
 
 async def _file_exists(job_entry) -> bool:
-    """Check if the file referenced by a job still exists (on disk or in Immich)."""
+    """Does the job still have its file (on disk or in Immich)? A file at its
+    path counts only if the register does not give that place to another job
+    the job does not share it with: a file read in again belongs to the new
+    job (fileops takes the place over), the old job has nothing left there.
+    Live 2026-12-07: the new job became a duplicate of its own file."""
     path = job_entry.target_path or job_entry.original_path
     if path and path.startswith("immich:"):
         from immich_client import asset_exists
         asset_id = path[7:]
         return await asset_exists(asset_id)
-    return path and os.path.exists(path)
+    if not path or not os.path.exists(path):
+        return False
+    from database import async_session
+    from file_operations import present_owners
+    from models import AssetRef
+    location = os.path.abspath(os.path.normpath(path))
+    owner = (await present_owners([location])).get(location)
+    if owner is None or owner == job_entry.id:
+        return True
+    async with async_session() as session:
+        return (await session.execute(select(AssetRef.id).where(
+            AssetRef.location == location, AssetRef.job_id == job_entry.id))).first() is not None
 
 
 
