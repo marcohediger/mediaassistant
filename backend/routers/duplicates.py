@@ -179,6 +179,25 @@ def _display_path(job) -> str:
     return job.original_path or "—"
 
 
+async def _has_file(job) -> bool:
+    """What the page shows as the job's file: an Immich asset, or a local file
+    the register does not give to another job (resolve_filepath)."""
+    if job.immich_asset_id or (job.target_path or "").startswith("immich:"):
+        return True
+    path = await resolve_filepath(job)
+    return bool(path) and await asyncio.to_thread(os.path.isfile, path)
+
+
+async def _keep_choice(jobs):
+    """The member "Automatisch bereinigen" keeps: the best quality score among
+    those with a file, like the page's recommendation. An original whose file
+    is gone (a job that ended in error) is never chosen over a copy that is
+    there — live, such groups were skipped every time."""
+    from pipeline.step_ia02_duplicates import _quality_score
+    with_file = [job for job in jobs if await _has_file(job)]
+    return max(with_file or jobs, key=_quality_score)
+
+
 async def _build_member(job, session, *, prefetched_info: dict | None = None) -> dict:
     """Build a member dict for a single job — all info read directly from the file."""
     filepath = await resolve_filepath(job)
@@ -474,9 +493,11 @@ async def _build_group_detail(member_keys: list[str], jobs_by_key: dict) -> list
         for i, m in enumerate(members):
             m["is_original"] = (i == orig_idx)
 
-    # Mark the member with the best quality score with ⭐
+    # Mark the member with the best quality score with ⭐ — among those with a
+    # file (_keep_choice): an original whose file is gone is never recommended.
     if members:
-        best_idx = max(range(len(members)), key=lambda i: members[i].get("quality_score", ()))
+        candidates = [i for i, m in enumerate(members) if m.get("exists") or m.get("immich_asset_id")]
+        best_idx = max(candidates or range(len(members)), key=lambda i: members[i].get("quality_score", ()))
         for i, m in enumerate(members):
             m["is_quality_best"] = (i == best_idx)
 
@@ -2023,7 +2044,6 @@ async def _run_batch_clean(page: int):
     (R-04). Each group is claimed, resolved and committed on its own.
     """
     logger.info("Batch-clean background task started for page=%s", page)
-    from pipeline.step_ia02_duplicates import _quality_score
 
     per_page = 10
     skipped_reasons: list[str] = []
@@ -2056,7 +2076,7 @@ async def _run_batch_clean(page: int):
             async with async_session() as session:
                 member_jobs = (await session.execute(select(Job).where(Job.id.in_(ids)))).scalars().all()
             if len(member_jobs) >= 2:
-                best = max(member_jobs, key=_quality_score)
+                best = await _keep_choice(member_jobs)
                 try:
                     res = await _resolve_duplicate_group(best, member_jobs, source="batch-clean")
                 except Exception as exc:

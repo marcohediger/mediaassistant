@@ -1,5 +1,33 @@
 # Changelog
 
+## v3.8.7 — 2026-12-09
+
+### Fix: Die Duplikat-Seite empfiehlt nur eine Datei, die es gibt
+
+Bei den 10 Gruppen, die 3.8.5 auf Live hinterlassen hat (z. B. CIMG7177.JPG:
+`MA-2026-72281` mit `-76543` und `-77146`), war der Fehler-Job ohne Datei
+„Empfohlen“. Die Seite zeigte ihn als „Nicht gefunden“, setzte aber den Stern
+und den blauen Knopf „Behalten“ auf ihn. Die Empfehlung geht nach Qualität,
+und alle drei hatten dieselben Bilddaten aus dem ersten Lauf. Bei Gleichstand
+gewinnt der älteste Job, hier also der ohne Datei. „Automatisch bereinigen“
+wählte genauso und übersprang die Gruppe dann jedes Mal, weil die gewählte
+Datei fehlte.
+
+Jetzt kommen für die Empfehlung und für „Automatisch bereinigen“ nur
+Mitglieder mit Datei in Frage, lokal oder in Immich (`_keep_choice`). Gibt es
+keines, bleibt es wie bisher. Das Original ohne Datei behält sein Abzeichen
+„Original“.
+
+Für Live: Die 10 Gruppen lassen sich jetzt mit „Behalten“ beim empfohlenen
+Mitglied oder mit „Automatisch bereinigen“ auflösen. Das Original ohne Datei
+wird dabei gelöscht.
+
+Reproducer E2E US-39: Gruppe mit einem Fehler-Job ohne Datei als Original und
+zwei Kopien mit gleichen Bilddaten. Vor dem Fix rot wie auf Live, empfohlen
+war das Original ohne Datei. Danach grün: Die Seite empfiehlt eine Kopie,
+„Automatisch bereinigen“ wählt dieselbe, und Behalten legt sie ab und löscht
+das Original ohne Datei, ohne dass eine Datei verloren geht.
+
 ## v3.8.6 — 2026-12-09
 
 ### Diagnose: Wächter für eine hängende App

@@ -34,6 +34,7 @@ Stories:
   US-36: Duplikat-Gruppe ganz löschen („Alle löschen“): nur die gezeigten Dateien, alles in einen Papierkorb
   US-37: Datenbank ausgelastet → Job wartet, Pipeline pausiert, kein Fehler
   US-38: Datei eines Fehler-Jobs neu eingelesen → kein Duplikat des Fehler-Jobs
+  US-39: Duplikat-Gruppe mit Original ohne Datei → Empfehlung und Bereinigen nur mit Datei
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -3006,6 +3007,85 @@ async def test_us38_reread_file_of_error_job():
               and "nichts verloren" in (a.error_message or ""), f"{a.status} {(a.error_message or '')[:300]}")
 
 
+# ══════════════════════════════════════════════════════════════
+# US-39: Empfehlung nur mit Datei
+# ══════════════════════════════════════════════════════════════
+async def test_us39_recommend_only_with_file():
+    """US-39: a duplicate group whose original is an error job without a file,
+    the state live kept from before 3.8.5 (CIMG7177.JPG: MA-2026-72281 with
+    -76543 and -77146). All three have the same picture data, so the oldest —
+    the one without a file — had the best score: the page recommended it
+    and "Automatisch bereinigen" picked it and skipped the group. The
+    recommendation and the batch pick go to a member with a file, and
+    keeping that one works."""
+    print("\n-- US-39: Duplikat-Gruppe mit Original ohne Datei -> Empfehlung nur mit Datei --")
+    import fileops
+    import worker
+    from database import async_session
+    from models import Job
+    from routers import duplicates as dup
+    from sqlalchemy import select
+    from test_support.invariants import check_no_file_lost
+    from test_support.seed import seed_results
+    name = f"__e2e_us39_{TS}.jpg"
+    os.makedirs(f"{E2E_ROOT}/us39/dups", exist_ok=True)
+    src = noise_jpg(f"{E2E_ROOT}/us39/src_{name}")
+    digest, size = sha256(src), os.path.getsize(src)
+    ia01 = {"width": 320, "height": 240, "file_size": size, "file_type": "JPEG", "mime_type": "image/jpeg"}
+    keys = {t: f"E2E-US39{t}-{TS}" for t in "ABC"}
+    gone_path = f"{INBOX}/us39_gone/{name}"
+    async with RerunStage():
+        set_id = await e2e_set("us39", target_mode="library", write_mode="direct")
+        ids = {"A": await insert_job(name, gone_path, keys["A"], status="error", set_id=set_id, file_hash=digest,
+                                     error_message="Datei nicht auffindbar — Retry abgebrochen.")}
+        for t in "BC":
+            path = f"{E2E_ROOT}/us39/dups/{t}_{name}"
+            shutil.copy2(src, path)
+            CLEANUP_FILES.append(path)
+            ids[t] = await insert_job(name, path, keys[t], status="duplicate", set_id=set_id, file_hash=digest,
+                                      target_path=path)
+        async with async_session() as s:
+            for t, jid in ids.items():
+                state = {"IA-01": dict(ia01)}
+                if t != "A":
+                    state["IA-02"] = {"status": "duplicate", "match_type": "exact", "original_debug_key": keys["A"],
+                                      "original_path": gone_path}
+                await seed_results(s, await s.get(Job, jid), state)
+            await s.commit()
+        for t in "BC":
+            job = await get_job(ids[t])
+            await fileops.register_existing(job, "local", job.original_path)
+
+        group_index, jobs_by_key = await dup._build_group_index()
+        g = next((g for g in group_index if keys["A"] in g["member_keys"]), None)
+        members = await dup._build_group_detail(g["member_keys"], jobs_by_key) if g else []
+        best = [m["debug_key"] for m in members if m.get("is_quality_best")]
+        check("US39-01 die Seite empfiehlt ein Mitglied mit Datei, nicht das Original ohne Datei",
+              len(members) == 3 and len(best) == 1 and best[0] in (keys["B"], keys["C"]),
+              f"empfohlen={best} {[(m['debug_key'], m['exists']) for m in members]}")
+        async with async_session() as s:
+            member_jobs = (await s.execute(select(Job).where(Job.id.in_(list(ids.values()))))).scalars().all()
+        pick = await dup._keep_choice(member_jobs)
+        check("US39-02 „Automatisch bereinigen“ wählt dasselbe Mitglied mit Datei",
+              pick.debug_key in (keys["B"], keys["C"]), pick.debug_key)
+
+        code, params = await ma_form("/api/duplicates/keep", {"keep_key": best[0] if best else keys["B"],
+                                                             "group_key": keys["A"]})
+        kept_id = ids["B"] if (best and best[0] == keys["B"]) or not best else ids["C"]
+        with replaced_step("IA-05", ai_stand_in()):
+            kept = await get_job(kept_id)
+            if kept.status == "queued":
+                await worker._run_job(kept.id, kept.filename, kept.debug_key)
+        kept, gone = await get_job(kept_id), await get_job(ids["A"])
+        CLEANUP_FILES.append(kept.target_path or "")
+        check("US39-03 Behalten der Empfehlung: abgelegt, das Original ohne Datei ist gelöscht",
+              code == 303 and not params.get("msg") and kept.status in ("done", "review")
+              and os.path.isfile(kept.target_path or "") and gone.status == "deleted",
+              f"{code} {params} kept={kept.status} {kept.target_path} A={gone.status}")
+        res = await check_no_file_lost([kept_id])
+        check("US39-04 Invariante: keine Datei verloren", res.ok, res.summary())
+
+
 async def test_us24_immich_down():
     print("\n-- US-24: Immich nicht erreichbar --")
     await service_story("US24", "Immich", ConfigStage(immich__url="http://127.0.0.1:9"),
@@ -3536,6 +3616,7 @@ async def main():
         test_us36_delete_group,
         test_us37_database_busy,
         test_us38_reread_file_of_error_job,
+        test_us39_recommend_only_with_file,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,
