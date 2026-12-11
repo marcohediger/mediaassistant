@@ -1,13 +1,14 @@
 """What happens once at startup, before inputs and worker begin."""
 import asyncio
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from config import config_manager
 from database import async_session
-from models import FileOp, Job, ProcessingSet
+from models import AssetRef, FileCopy, FileOp, Job, ProcessingSet
 from system_logger import log_error, log_info, log_warning
 
 logger = logging.getLogger("mediaassistant.recovery")
@@ -179,6 +180,7 @@ async def requeue_interrupted_jobs() -> None:
 
 RECOVERY_FLAG = "migration.immich_error_recovery"
 CURSOR_REPAIR_FLAG = "migration.immich_cursor_repair"
+SHARED_DONOR_FLAG = "migration.shared_donor_files"
 
 
 async def repair_immich_poll_cursor():
@@ -292,3 +294,133 @@ async def recover_immich_error_jobs():
         "einmalige Wiedervorlage" if recovered else "nichts gerettet — Versuch beim nächsten Start erneut",
     )
     logger.info("Immich error recovery: %d/%d requeued", recovered, len(candidates))
+
+
+async def trash_shared_donor_files():
+    """One-time: files in a duplicates folder that only deleted jobs use.
+
+    Until 3.10.1 two donors of a duplicate group could share one file: a
+    copy with the same name and content was merged into the file already in
+    the duplicates folder. Resolving the group deleted both jobs and left
+    the file, owned by one deleted job, referenced by none or only by
+    deleted ones (live 2026-12-11: 20 camcorder videos). For each such file:
+
+    - the original the resolution kept ("Kept: …" of the donor) is filed —
+      done or review, and a copy of it checks out now: the file is only a
+      leftover copy and goes to the set's trash, with its .xmp and .log;
+    - the group was deleted as a whole ("Alle löschen"): to the trash too,
+      as the user wanted;
+    - otherwise (the original is not filed or cannot be checked): the donor
+      job is an error again, so the user decides in the job list — Retry
+      processes the file anew, deleting moves it to the trash.
+
+    Immich unreachable or a drive missing: nothing is decided, the next start
+    tries again (infrastructure is never the job's fault).
+    """
+    if await config_manager.get(SHARED_DONOR_FLAG, False):
+        return
+    import re
+    import fileops
+    import services
+    async with async_session() as session:
+        rows = (await session.execute(
+            select(FileCopy.id, FileCopy.location, FileCopy.sha256, Job.id).join(
+                Job, Job.id == FileCopy.job_id).where(
+                FileCopy.kind == "local", FileCopy.state == "present", Job.status == "deleted",
+                FileCopy.location.like("%/error/duplicates/%")))).all()
+        candidates = []
+        for copy_id, location, sha256, owner_id in rows:
+            users = (await session.execute(select(Job.id, Job.status).join(
+                AssetRef, AssetRef.job_id == Job.id).where(AssetRef.location == location))).all()
+            if all(status == "deleted" for _id, status in users):
+                candidates.append((copy_id, location, sha256, owner_id,
+                                   [uid for uid, _s in users if uid != owner_id]))
+    if not candidates:
+        await config_manager.set(SHARED_DONOR_FLAG, True)
+        return
+    ok, detail = await services.check(services.REASONS["immich"])
+    if not ok:
+        await log_warning("recovery", f"{len(candidates)} Dateien gelöschter Duplikate ohne Job: Prüfung verschoben",
+                          f"Immich nicht bereit ({detail}); nächster Versuch beim nächsten Start")
+        return
+
+    from file_operations import job_copies
+    from routers.duplicates import _trash_companions
+    await log_info("recovery", f"{len(candidates)} Dateien gelöschter Duplikate ohne Job werden geprüft",
+                   "Reste aufgelöster Duplikat-Gruppen, deren Spender sich eine Datei teilten (bis 3.10.0): "
+                   "Original abgelegt → Papierkorb, sonst wieder als Fehler")
+    reason = "Rest einer aufgelösten Duplikat-Gruppe: das Original ist abgelegt, kein Job verwendet die Datei"
+    trashed, errors, stayed, retry = 0, [], [], False
+    for copy_id, location, sha256, owner_id, user_ids in candidates:
+        name = os.path.basename(location)
+        async with async_session() as session:
+            owner = await session.get(Job, owner_id)
+            message = owner.error_message or ""
+            kept_key = (re.search(r"Kept: (\S+)", message) or [None, None])[1]
+            kept = (await session.execute(select(Job).where(Job.debug_key == kept_key))).scalar() \
+                if kept_key else None
+        group_deleted = message.startswith("Duplicate group deleted")
+        why = None
+        if not group_deleted:
+            if kept is None:
+                why = "kein behaltenes Original vermerkt"
+            elif kept.status not in ("done", "review"):
+                why = f"{kept.debug_key} hat den Status {kept.status}"
+            else:
+                held, notes = await job_copies(kept)
+                if not any(r.kind in ("immich", "local") for r in held):
+                    why = f"{kept.debug_key}: kein geprüftes Exemplar ({'; '.join(notes) or 'nicht gefunden'})"
+        try:
+            # The deleted jobs' references would count as users of the file.
+            if user_ids:
+                async with async_session() as session:
+                    await session.execute(delete(AssetRef).where(
+                        AssetRef.location == location, AssetRef.job_id.in_(user_ids)))
+                    await session.commit()
+            if why is None:
+                await fileops.trash(owner_id, copy_id, actor="system:recovery", reason=reason, allow_last_copy=True)
+                trashed += 1
+            else:
+                await _back_to_error(owner_id, location, sha256, kept_key, why)
+                errors.append(f"{owner.debug_key} ({name}): {why}")
+                continue
+        except (fileops.StorageUnavailable, fileops.FileOpBusy) as exc:
+            retry = True
+            stayed.append(f"{name}: {exc}")
+            continue
+        except fileops.FileOpError as exc:
+            stayed.append(f"{name}: {exc}")
+            continue
+        async with async_session() as session:
+            jobs = (await session.execute(select(Job).where(Job.id.in_([owner_id, *user_ids])))).scalars().all()
+        for job in jobs:  # the .log was written by whichever donor came last
+            out = {"trashed": 0, "notes": []}
+            await _trash_companions(job, location, actor="system:recovery", reason=reason, out=out)
+            stayed += out["notes"]
+    if not retry:
+        await config_manager.set(SHARED_DONOR_FLAG, True)
+    log = log_warning if stayed or errors else log_info
+    await log("recovery", f"Dateien gelöschter Duplikate: {trashed} in den Papierkorb, {len(errors)} wieder als Fehler"
+                          f" (von {len(candidates)})",
+              "; ".join([*errors, *stayed][:50]) or "alle im Papierkorb")
+
+
+async def _back_to_error(job_id: int, location: str, sha256: str | None, kept_key: str | None, why: str) -> None:
+    """A donor whose leftover file has no filed original shows up as an error
+    again: Retry processes the file, deleting moves it to the trash."""
+    async with async_session() as session:
+        job = await session.get(Job, job_id)
+        key = job.debug_key
+        await log_warning("recovery", f"{key} wird wieder als Fehler geführt",
+                          f"{location}: {why}")
+        job.status = "error"
+        job.error_message = (
+            f"Rest einer Duplikat-Auflösung: das behaltene Original {kept_key or '—'} ist nicht abgelegt "
+            f"oder nicht prüfbar ({why}). Die Datei liegt noch in {location}. "
+            "Retry verarbeitet sie neu, Löschen legt sie in den Papierkorb.")
+        job.original_path = location
+        job.target_path = location
+        if sha256:
+            job.file_hash = sha256
+        await session.commit()
+    await log_info("recovery", f"{key} ist wieder ein Fehler", location)

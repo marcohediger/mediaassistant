@@ -419,6 +419,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-39: Empfehlung nur mit Datei** | Duplikat-Gruppe, deren Original ein Fehler-Job ohne Datei ist, gleiche Bilddaten → die Seite empfiehlt und „Automatisch bereinigen“ wählt ein Mitglied mit Datei (`_keep_choice`); Behalten legt ab, das Original ohne Datei wird gelöscht |
 | **US-40: Knöpfe im Hintergrund** | Zwei Gruppen „Behalten“ und ein Job löschen, wie die Seite sie schickt → sofort beantwortet, die Gruppe steht unter „In Bearbeitung“, zweiter Klick auf sie abgelehnt (`keep_busy`), die drei Aktionen laufen nacheinander (Systemlog), Ergebnis wie bisher |
 | **US-41: Videos ohne Schreibzugriff** | Echte `.MTS`, `.wmv`, `.webm`, `.m2ts` aus einem Unterordner → der Eingang nimmt sie (das `.THM` daneben nicht), IA-04 zieht Bilder für die KI, Video-pHash; Sidecar-Modus legt eine Sidecar an, der direkte Modus schickt Tags und Beschreibung über die API → in Immich KI-Tags, Quelle, Ordner-Tag, Album und Beschreibung, Datei unverändert; lokale Ablage mit Sidecar daneben |
+| **US-42: Spender teilen eine Datei** | Drei gleiche Dateien gleichen Namens aus drei Ordnern → zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → „Behalten“ bzw. „Alle löschen“: beide Spender gelöscht, die Datei im Papierkorb des Sets, kein Rest ohne Job; Reste des alten Codes → Reparatur beim Start: Original abgelegt → Papierkorb, sonst Spender wieder Fehler, Retry verarbeitet neu |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -871,6 +872,7 @@ Mantra:
 | Tag-Entfernung meldete Erfolg, war aber unvollständig | `list_tag_assets` folgte nur `nextCursor`; ältere Instanzen liefern nur `nextPage`. Es wurden je Tag nur die ersten 1000 Zuordnungen entfernt. | v2.32.16 |
 | `MA-2026-72262` … `-72292` | Grosse Kopie in den Eingang auf denselben Platten: Schreibzugriffe der Datenbank warteten über 10 min, 23 Jobs endeten als Fehler („database is locked“, „locking protocol“) | v3.8.4 |
 | `MA-2026-72281` (CIMG7177.JPG) und 9 weitere | Datei eines Fehler-Jobs neu eingelesen; IA-02 prüfte beim Original nur „liegt an seinem Pfad eine Datei“ — die des neuen Jobs. Neuer Job wurde Duplikat seiner eigenen Datei, Retry des alten Jobs fand nichts | v3.8.5 |
+| `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.
 

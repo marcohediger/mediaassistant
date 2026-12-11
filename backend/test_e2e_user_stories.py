@@ -37,6 +37,7 @@ Stories:
   US-39: Duplikat-Gruppe mit Original ohne Datei → Empfehlung und Bereinigen nur mit Datei
   US-40: Knöpfe im Hintergrund: Antwort sofort, eine Aktion nach der anderen, doppelter Klick abgelehnt
   US-41: Videos ohne Schreibzugriff (.mts, .wmv, .webm, .m2ts) → eingelesen, KI-Bilder, Tags in Immich bzw. Sidecar
+  US-42: Zwei Spender teilen eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job liegen
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -3341,6 +3342,145 @@ async def test_us41_unwritable_videos():
             await config_manager.set("video.thumbnail_enabled", frames_before)
 
 
+# ══════════════════════════════════════════════════════════════
+# US-42: Zwei Spender teilen eine Datei im Duplikat-Ordner
+# ══════════════════════════════════════════════════════════════
+async def test_us42_shared_donor_file():
+    """US-42: copies with the same name and content from two folders land in
+    the duplicates folder as one file: fileops merges the second into the
+    first ("derselbe Inhalt lag bereits dort") and the second job references
+    it. Live 2026-12-11 (20 camcorder videos, e.g. MA-2026-92394/-92401,
+    00002.MTS): resolving the group retired the donors one by one — the
+    owner was refused ("wird verwendet von" the other donor), the other let
+    go ("gehört einem anderen Job"); both jobs were deleted and the file
+    stayed in error/duplicates without a job. Both ways of resolving:
+    "Behalten" of the original and "Alle löschen"."""
+    print("\n-- US-42: Zwei Spender teilen eine Datei im Duplikat-Ordner --")
+    import fileops
+    from test_support.invariants import check_no_file_lost
+    for variant in ("keep", "delete"):
+        name = f"__e2e_us42{variant[0]}_{TS}.jpg"
+        paths = []
+        for folder in ("Ferien", "BackupSD", "Handy"):
+            os.makedirs(f"{INBOX}/us42{variant}/{folder}", exist_ok=True)
+            paths.append(f"{INBOX}/us42{variant}/{folder}/{name}")
+        make_unique_jpg(paths[0])
+        for p in paths[1:]:
+            shutil.copy2(paths[0], p)
+        CLEANUP_FILES.extend(paths)
+        orig = await get_job(await create_and_run_job(name, paths[0], use_immich=True))
+        if orig.immich_asset_id:
+            CLEANUP_ASSETS.append(orig.immich_asset_id)
+        d1 = await get_job(await create_and_run_job(name, paths[1], use_immich=True))
+        d2 = await get_job(await create_and_run_job(name, paths[2], use_immich=True))
+        shared = d1.original_path or ""
+        CLEANUP_FILES.append(shared)
+        tag = f"US42-{variant}"
+        check(f"{tag}-01 Vorbereitung: beide Kopien Duplikate, eine Datei im Duplikat-Ordner, die zweite mitbenutzt",
+              orig.status == "done" and d1.status == d2.status == "duplicate" and d2.original_path == shared
+              and "/error/duplicates/" in shared and os.path.isfile(shared),
+              f"{orig.status} {d1.status} {d2.status} {d1.original_path} {d2.original_path}")
+        if variant == "keep":
+            status, notice = await ma_form("/api/duplicates/keep", {"keep_key": orig.debug_key,
+                                                                    "group_key": orig.debug_key})
+        else:
+            status, notice = await ma_form("/api/duplicates/delete-group", {
+                "group_key": orig.debug_key, "keys": [orig.debug_key, d1.debug_key, d2.debug_key]})
+        now = [await get_job(j.id) for j in (orig, d1, d2)]
+        want = ["done" if variant == "keep" else "deleted", "deleted", "deleted"]
+        check(f"{tag}-02 aufgelöst: beide Spender gelöscht",
+              [j.status for j in now] == want, f"{status} {notice} {[j.status for j in now]}")
+        check(f"{tag}-03 die gemeinsame Datei liegt nicht mehr im Duplikat-Ordner (kein Rest ohne Job)",
+              not os.path.exists(shared), shared)
+        rows = [c for c in await fileops.copies(d1.id, states=("present", "trashed")) if c.kind != "immich"]
+        check(f"{tag}-04 sie liegt im Papierkorb des Sets, nicht endgültig gelöscht",
+              any(c.state == "trashed" and os.path.isfile(c.trash_location or "") for c in rows),
+              f"{[(c.kind, c.state, c.location, c.trash_location) for c in rows]}")
+        if variant == "keep":
+            res = await check_no_file_lost([orig.id])
+            check(f"{tag}-05 Invariante: das behaltene Bild hat sein geprüftes Exemplar", res.ok, res.summary())
+
+    # Leftovers of the old code (before 3.10.1): the one-time repair at startup
+    import recovery
+    from config import config_manager
+    from pipeline import reset_job_for_retry, run_pipeline
+    from routers import duplicates as dup
+
+    async def old_code(*args, **kwargs):
+        return []
+
+    async def leftover(letter):
+        """A group resolved by the old code: both donors deleted, their shared file left."""
+        name = f"__e2e_us42{letter}_{TS}.jpg"
+        paths = []
+        for folder in ("Ferien", "BackupSD"):
+            os.makedirs(f"{INBOX}/us42{letter}/{folder}", exist_ok=True)
+            paths.append(f"{INBOX}/us42{letter}/{folder}/{name}")
+        paths.append(f"{INBOX}/us42{letter}/{name}")
+        make_unique_jpg(paths[0])
+        for p in paths[1:]:
+            shutil.copy2(paths[0], p)
+        CLEANUP_FILES.extend(paths)
+        orig = await get_job(await create_and_run_job(name, paths[0], use_immich=True))
+        if orig.immich_asset_id:
+            CLEANUP_ASSETS.append(orig.immich_asset_id)
+        d1 = await get_job(await create_and_run_job(name, paths[1], use_immich=True))
+        d2 = await get_job(await create_and_run_job(name, paths[2], use_immich=True))
+        CLEANUP_FILES.append(d1.original_path or "")
+        # In this process (the app's own code is the new one): keep the original
+        real = dup._let_go_of_file
+        dup._let_go_of_file = old_code
+        try:
+            await dup._resolve_duplicate_group(orig.id, [d1.id, d2.id], source="duplicate review", user_kept=True)
+        finally:
+            dup._let_go_of_file = real
+        return orig, await get_job(d1.id), await get_job(d2.id), d1.original_path or ""
+
+    filed, f1, f2, filed_file = await leftover("r")
+    gone, g1, g2, gone_file = await leftover("e")
+    check("US42-rest-01 Vorbereitung (Code vor 3.10.1): Spender gelöscht, die gemeinsame Datei blieb liegen",
+          [j.status for j in (f1, f2, g1, g2)] == ["deleted"] * 4 and os.path.isfile(filed_file)
+          and os.path.isfile(gone_file), f"{[j.status for j in (f1, f2, g1, g2)]}")
+    # The second group's original is not filed any more: trashed in Immich, then Immich emptied its trash
+    from immich_client import asset_exists, delete_asset
+    await fileops.trash_asset(gone.id, gone.immich_asset_id, actor="E2E", reason="US-42: Original nicht mehr abgelegt",
+                              allow_last_copy=True)
+    await delete_asset(gone.immich_asset_id, force=True)
+    for _ in range(30):  # Immich removes a force-deleted asset in a job of its own
+        if not await asset_exists(gone.immich_asset_id):
+            break
+        await asyncio.sleep(1)
+    flag = await config_manager.get(recovery.SHARED_DONOR_FLAG, False)
+    await config_manager.set(recovery.SHARED_DONOR_FLAG, False)
+    try:
+        await recovery.trash_shared_donor_files()
+        repaired = await config_manager.get(recovery.SHARED_DONOR_FLAG, False)
+    finally:
+        await config_manager.set(recovery.SHARED_DONOR_FLAG, flag)
+    rows = [c for c in await fileops.copies(f1.id, states=("present", "trashed")) if c.kind != "immich"]
+    check("US42-rest-02 Original abgelegt und geprüft: die Datei kommt in den Papierkorb, .log weg, einmalig",
+          not os.path.exists(filed_file) and not os.path.exists(filed_file + ".log") and repaired
+          and any(c.state == "trashed" and os.path.isfile(c.trash_location or "") for c in rows),
+          f"{[(c.state, c.trash_location) for c in rows]} log={os.path.exists(filed_file + '.log')} flag={repaired}")
+    res = await check_no_file_lost([filed.id])
+    check("US42-rest-03 Invariante: das behaltene Bild hat sein geprüftes Exemplar", res.ok, res.summary())
+    back = await get_job(g1.id)
+    check("US42-rest-04 Original nicht abgelegt: der Spender ist wieder ein Fehler mit Hinweis, die Datei bleibt",
+          back.status == "error" and "Rest einer Duplikat-Auflösung" in (back.error_message or "")
+          and back.original_path == gone_file and os.path.isfile(gone_file) and (await get_job(g2.id)).status == "deleted",
+          f"{back.status} {back.error_message!r} {back.original_path}")
+    ok = await reset_job_for_retry(g1.id)
+    if ok:
+        await run_pipeline(g1.id)
+    back = await get_job(g1.id)
+    if back.immich_asset_id:
+        CLEANUP_ASSETS.append(back.immich_asset_id)
+    res = await check_no_file_lost([g1.id])
+    check("US42-rest-05 Retry verarbeitet die Datei neu: in Immich, nichts verloren",
+          ok and back.status in ("done", "review") and (back.target_path or "").startswith("immich:") and res.ok,
+          f"reset={ok} {back.status} {back.target_path} {back.error_message!r} {res.summary()}")
+
+
 async def _last_log_id():
     from database import async_session
     from models import SystemLog
@@ -3882,6 +4022,7 @@ async def main():
         test_us39_recommend_only_with_file,
         test_us40_buttons_in_background,
         test_us41_unwritable_videos,
+        test_us42_shared_donor_file,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

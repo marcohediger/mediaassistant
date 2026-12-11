@@ -1,5 +1,62 @@
 # Changelog
 
+## v3.10.1 — 2026-12-11
+
+### Fix: Duplikat-Auflösung liess Dateien ohne Job im Duplikat-Ordner liegen
+
+Gleiche Dateien mit gleichem Namen aus zwei Ordnern (z. B.
+`BackupSD/00002.MTS` und `Ferien/…/Videos/00002.MTS`) landen im Duplikat-Ordner
+als eine einzige Datei. `fileops` legt keine zweite an („derselbe Inhalt lag
+bereits dort“), der zweite Job verweist auf die Datei des ersten. Beim Auflösen
+der Gruppe wurden die Spender nacheinander weggeräumt:
+- Der erste durfte die Datei nicht in den Papierkorb legen, weil der zweite
+  darauf verwies („Löschen verweigert … wird verwendet von“).
+- Der zweite liess sie liegen, weil sie dem ersten gehörte.
+
+Danach waren beide Jobs gelöscht. Die Datei lag samt `.log` ohne Job in
+`error/duplicates/`. Auf Live geschah das seit dem 2026-11-02 71-mal: 50-mal am
+2026-12-09 und 21-mal am 2026-12-11, z. B. MA-2026-92394/-92401. Verloren ging
+nichts, das behaltene Bild war jeweils geprüft vorhanden.
+
+Jetzt löst ein Spender vor dem Papierkorb die Verweise der anderen Spender
+derselben Gruppe auf seine Datei, wie es für Immich-Assets schon war.
+Verweise des behaltenen Jobs und von Jobs ausserhalb der Gruppe halten die
+Datei weiterhin. Das gilt für „Behalten“, „Automatisch bereinigen“ und „Alle
+löschen“. Bei „Alle löschen“ meldete die Seite bisher „bleibt (wird verwendet
+von …)“.
+
+### Reparatur beim Start: Reste prüfen und wegräumen
+
+Beim ersten Start von 3.10.1 läuft einmal eine Reparatur
+(`migration.shared_donor_files`). Sie erfasst jede lokale Datei in einem
+Duplikat-Ordner, die einem gelöschten Job gehört und auf die nur gelöschte
+Jobs verweisen. Vorher gleicht sie ab, ob das in der Auflösung behaltene
+Original („Kept: …“ beim Spender) abgelegt ist:
+- **Original fertig oder in Review, ein Exemplar davon jetzt geprüft:** Die
+  Datei ist nur eine übrig gebliebene Kopie. Sie kommt mit `.xmp` und `.log`
+  in den Papierkorb des Sets.
+- **Gruppe mit „Alle löschen“ aufgelöst:** ebenfalls in den Papierkorb, so
+  wollte es der Benutzer.
+- **Original nicht abgelegt oder nicht prüfbar:** Der Job des Spenders
+  erscheint wieder als Fehler. Die Meldung nennt das Original und den Ort der
+  Datei. In der Fehlerliste entscheidet man dann: Retry verarbeitet die Datei
+  neu, Löschen legt sie in den Papierkorb.
+
+Ist Immich nicht erreichbar oder fehlt ein Laufwerk, wird nichts entschieden.
+Die Reparatur läuft dann beim nächsten Start noch einmal. Das Systemlog (Quelle
+`recovery`) nennt, wie viele Dateien in den Papierkorb kamen und welche Jobs
+wieder Fehler sind.
+
+### Test: US-42
+
+Neue E2E-Story US-42 mit drei gleichen Dateien aus drei Ordnern gegen das
+Dev-Immich. Zwei werden Duplikate und teilen sich eine Datei. Geprüft wird
+„Behalten“ des Originals und „Alle löschen“: Vor dem Fix waren 4 von 9
+Prüfungen rot, die Datei blieb liegen. Ein dritter Teil stellt einen Rest des
+alten Codes nach. Ist das Original abgelegt, landet die Datei im Papierkorb.
+Liegt das Original nicht mehr in Immich, wird der Spender wieder ein Fehler, und
+Retry lädt die Datei neu nach Immich.
+
 ## v3.10.0 — 2026-12-11
 
 ### Feature: Videos aus Camcordern und ältere Videoformate (.mts, .m2ts, .wmv, .webm)

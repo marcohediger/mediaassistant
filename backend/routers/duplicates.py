@@ -1200,6 +1200,32 @@ async def _let_go_of_asset(asset_id: str, group_ids, except_id: int) -> None:
         await session.commit()
 
 
+async def _let_go_of_file(location: str, group_ids, donor_id: int, kept) -> list[str]:
+    """Other donors of the group stop referencing a local file of this donor
+    that is about to go to the trash; returns their debug keys.
+
+    A copy with the same name and content as a file already in the
+    duplicates folder is merged into it, and its job only references that
+    file. Counted as users, the donors kept each other's file: both were
+    deleted, the file stayed without a job (live MA-2026-92394/-92401).
+    The kept job and jobs outside the group still count.
+    """
+    others = set(group_ids) - {donor_id} - ({kept.id} if kept is not None else set())
+    if not others:
+        return []
+    async with async_session() as session:
+        refs = (await session.execute(select(AssetRef).where(
+            AssetRef.location == location, AssetRef.job_id.in_(list(others))))).scalars().all()
+        if not refs:
+            return []
+        keys = (await session.execute(select(Job.debug_key).where(
+            Job.id.in_([r.job_id for r in refs])))).scalars().all()
+        for ref in refs:
+            await session.delete(ref)
+        await session.commit()
+    return sorted(k or "?" for k in keys)
+
+
 def _is_own_log(path: str, debug_key: str) -> bool:
     """MediaAssistant's .log next to a duplicate or error file starts with the job's debug key."""
     try:
@@ -1262,6 +1288,9 @@ async def _retire_donor(donor, kept, group_ids, kept_assets: set, promoted: str 
             if row.kind == "temp":
                 await fileops.discard(donor, row, actor=actor, reason=reason)
             else:
+                freed = await _let_go_of_file(row.location, group_ids, donor.id, kept)
+                if freed:
+                    out["notes"].append(f"{name}: Verweis von {', '.join(freed)} gelöst (Spender derselben Gruppe)")
                 await fileops.trash(donor, row, actor=actor, reason=reason, allow_last_copy=True)
                 out["trashed"] += 1
         except fileops.FileOpBusy as exc:

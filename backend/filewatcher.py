@@ -20,7 +20,8 @@ from inputs.csv_retry import scan_csv_retry
 from inputs.immich import poll_set
 from inputs.inbox import scan_set
 from inputs.schedule import is_within_schedule
-from recovery import recover_immich_error_jobs, repair_immich_poll_cursor, requeue_interrupted_jobs
+from recovery import (recover_immich_error_jobs, repair_immich_poll_cursor, requeue_interrupted_jobs,
+                      trash_shared_donor_files)
 from worker import pipeline_worker
 
 logger = logging.getLogger("mediaassistant.filewatcher")
@@ -71,6 +72,7 @@ async def start_filewatcher(shutdown_event: asyncio.Event):
     await requeue_interrupted_jobs()
     await recover_immich_error_jobs()
     await repair_immich_poll_cursor()
+    await trash_shared_donor_files()
 
     worker_task = asyncio.create_task(pipeline_worker(shutdown_event))
     # Rerun requests: prepared next to the worker, after the requeue above.
