@@ -3361,7 +3361,7 @@ async def test_us42_shared_donor_file():
     for variant in ("keep", "delete"):
         name = f"__e2e_us42{variant[0]}_{TS}.jpg"
         paths = []
-        for folder in ("Ferien", "BackupSD", "Handy"):
+        for folder in ("Ferien", "SD-Karte", "Handy"):
             os.makedirs(f"{INBOX}/us42{variant}/{folder}", exist_ok=True)
             paths.append(f"{INBOX}/us42{variant}/{folder}/{name}")
         make_unique_jpg(paths[0])
@@ -3413,7 +3413,7 @@ async def test_us42_shared_donor_file():
         """A group resolved by the old code: both donors deleted, their shared file left."""
         name = f"__e2e_us42{letter}_{TS}.jpg"
         paths = []
-        for folder in ("Ferien", "BackupSD"):
+        for folder in ("Ferien", "SD-Karte"):
             os.makedirs(f"{INBOX}/us42{letter}/{folder}", exist_ok=True)
             paths.append(f"{INBOX}/us42{letter}/{folder}/{name}")
         paths.append(f"{INBOX}/us42{letter}/{name}")

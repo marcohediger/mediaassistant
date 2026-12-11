@@ -5,7 +5,7 @@
 ### Fix: Duplikat-Auflösung liess Dateien ohne Job im Duplikat-Ordner liegen
 
 Gleiche Dateien mit gleichem Namen aus zwei Ordnern (z. B.
-`BackupSD/00002.MTS` und `Ferien/…/Videos/00002.MTS`) landen im Duplikat-Ordner
+`SD-Karte/00002.MTS` und `Ferien/…/Videos/00002.MTS`) landen im Duplikat-Ordner
 als eine einzige Datei. `fileops` legt keine zweite an („derselbe Inhalt lag
 bereits dort“), der zweite Job verweist auf die Datei des ersten. Beim Auflösen
 der Gruppe wurden die Spender nacheinander weggeräumt:
