@@ -36,6 +36,7 @@ Stories:
   US-38: Datei eines Fehler-Jobs neu eingelesen → kein Duplikat des Fehler-Jobs
   US-39: Duplikat-Gruppe mit Original ohne Datei → Empfehlung und Bereinigen nur mit Datei
   US-40: Knöpfe im Hintergrund: Antwort sofort, eine Aktion nach der anderen, doppelter Klick abgelehnt
+  US-41: Videos ohne Schreibzugriff (.mts, .wmv, .webm, .m2ts) → eingelesen, KI-Bilder, Tags in Immich bzw. Sidecar
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -3191,6 +3192,155 @@ async def test_us40_buttons_in_background():
           not ({f.debug_key for f, _s in groups} & await _duplicate_page_keys()))
 
 
+# ══════════════════════════════════════════════════════════════
+# US-41: Videos, in die ExifTool nicht schreiben kann (.mts, .wmv, .webm, .m2ts)
+# ══════════════════════════════════════════════════════════════
+US41_AI = {"type": "Persönliches Video", "source": "Kamerafoto", "tags": [f"Skitour{TS}", "Schnee"],
+           "quality": "average", "description": f"Zwei Personen auf Skiern, Probe {TS}.", "mood": "outdoor",
+           "people_count": 2, "confidence": 0.9, "nsfw": False}
+US41_FRAMES: dict = {}
+
+
+async def us41_ia05(job, session):
+    """IA-05 without the AI; notes the frames IA-04 handed over."""
+    ia04 = (job.step_result or {}).get("IA-04") or {}
+    US41_FRAMES[job.id] = [p for p in ia04.get("temp_paths") or [] if os.path.isfile(p)]
+    return dict(US41_AI)
+
+
+def make_clip(path, options):
+    """A real video of a unique still (own SHA-256 and pHash): 3 s, a key
+    frame every half second, as cameras write them."""
+    import subprocess
+    still = f"{path}.still.jpg"
+    make_unique_jpg(still)
+    try:
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", "10", "-t", "3", "-i", still,
+                        *options, "-g", "5", path], check=True, capture_output=True, timeout=60)
+    finally:
+        os.remove(still)
+    return path
+
+
+def _seconds(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def sha1_b64(path):
+    import base64
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return base64.b64encode(h.digest()).decode()
+
+
+async def test_us41_unwritable_videos():
+    """US-41: camcorder and old videos (.mts, .m2ts, .wmv, .webm) — live
+    2026-12-11: 99 of them stayed in the inbox, MediaAssistant did not take
+    them. ExifTool cannot write into these containers, nor into AVI: before
+    3.10.0 such a video reached Immich with the category and the folder only,
+    without the AI's tags, the place and the description (live MA-2026-77065,
+    an AVI). Sidecar mode writes a sidecar for every format; direct mode
+    tags an Immich job through the API."""
+    print("\n-- US-41: Videos ohne Schreibzugriff (.mts, .wmv, .webm, .m2ts) --")
+    import subprocess
+    import tag_groups as tg
+    from config import config_manager
+    from immich_client import get_asset_info, list_tags
+    from inputs.common import scan_directory
+    if not TG_TAGS_BEFORE:
+        TG_TAGS_BEFORE.update(t.get("value") for t in await list_tags())
+    frames_before = await config_manager.get("video.thumbnail_enabled", False)
+    async with RerunStage():
+        await config_manager.set("video.thumbnail_enabled", True)
+        try:
+            sidecar_set = await tg_set("us41s", groups=True, folder_mode="nested", albums=True)
+            await set_write_mode(sidecar_set, "sidecar")
+            direct_set = await tg_set("us41d", groups=True, folder_mode="nested", albums=True)
+            library_set = await e2e_set("us41l", target_mode="library", write_mode="sidecar")
+            top = f"Videos{TS}"
+            folder = f"{INBOX}/{top}/Skitour"
+            os.makedirs(folder, exist_ok=True)
+            mpegts = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mpegts"]
+            clips = {  # name: (ffmpeg options, set, Immich)
+                "MTS": (mpegts, sidecar_set, True),
+                "wmv": (["-c:v", "wmv2"], sidecar_set, True),
+                "webm": (["-c:v", "libvpx"], direct_set, True),
+                "m2ts": (mpegts, library_set, False),
+            }
+            paths = {}
+            for ext, (options, _, _) in clips.items():
+                paths[ext] = make_clip(f"{folder}/__e2e_us41_{ext.lower()}_{TS}.{ext}", options)
+                CLEANUP_FILES.append(paths[ext])
+            thm = f"{folder}/__e2e_us41_{TS}.THM"  # a camera's thumbnail next to its video
+            make_unique_jpg(thm)
+            CLEANUP_FILES.append(thm)
+            found = {os.path.basename(p) for p, _, _ in scan_directory(folder, 0)}
+            check("US41-01 der Eingang nimmt .MTS, .wmv, .webm und .m2ts, nicht das .THM daneben",
+                  found == {os.path.basename(p) for p in paths.values()}, f"{sorted(found)}")
+
+            album = f"{top} Skitour"
+            _FOLDER_STORIES["albums"].append(album)
+            with FakeGeo("Bern"), replaced_step("IA-05", us41_ia05):
+                for ext, (_, set_id, to_immich) in clips.items():
+                    path = paths[ext]
+                    sha1 = sha1_b64(path)
+                    job_id = await create_and_run_job(os.path.basename(path), path, use_immich=to_immich,
+                                                      folder_tags=True, set_id=set_id)
+                    job = await get_job(job_id)
+                    if job.immich_asset_id:
+                        CLEANUP_ASSETS.append(job.immich_asset_id)
+                    sr = job.step_result or {}
+                    ia01, ia04, ia07, ia08 = (sr.get(k) or {} for k in ("IA-01", "IA-04", "IA-07", "IA-08"))
+                    tag = f"US41-{ext}"
+                    check(f"{tag}-a Job fertig, IA-01 liest das Video (ffprobe), IA-04 zieht Bilder für die KI",
+                          job.status == "done" and _seconds(ia01.get("duration")) > 2
+                          and str(ia01.get("mime_type") or "").startswith("video/")
+                          and ia04.get("converted") and bool(US41_FRAMES.get(job_id)),
+                          f"{job.status} {job.error_message} dur={ia01.get('duration')} "
+                          f"mime={ia01.get('mime_type')} ia04={ia04.get('reason') or ia04.get('video_frames')}")
+                    check(f"{tag}-b Video-pHash für die Duplikat-Erkennung", bool(job.phash), f"{job.phash}")
+                    if to_immich:
+                        asset_id = job.immich_asset_id
+                        mode = "sidecar" if set_id == sidecar_set else "immich_api"
+                        check(f"{tag}-c IA-07 nicht übersprungen ({mode})",
+                              ia07.get("status") != "skipped" and ia07.get("write_mode") == mode
+                              and f"Skitour{TS}" in (ia07.get("tag_paths_written") or []), f"{ia07}")
+                        if not asset_id:
+                            continue
+                        tags = await get_immich_tags(asset_id)
+                        want = [*ia07.get("tag_paths_written", []), f"{tg.ALBUM}/{top}/Skitour"]
+                        check(f"{tag}-d Immich: KI-Tags, Quelle und Ordner, keine fehlgeschlagen",
+                              set(want) <= set(tags) and f"{tg.SOURCE}/Kamerafoto" in tags
+                              and not ia08.get("immich_tags_failed"), f"{sorted(tags)}")
+                        info = await get_asset_info(asset_id) or {}
+                        description = (info.get("exifInfo") or {}).get("description") or ""
+                        check(f"{tag}-e Immich: Beschreibung der KI", f"Probe {TS}" in description,
+                              f"{description!r}")
+                        check(f"{tag}-f Immich: Album aus dem Ordner", album in (ia08.get("immich_albums_added") or []),
+                              f"{ia08.get('immich_albums_added')}")
+                        check(f"{tag}-g die Datei in Immich ist unverändert (gleiche Prüfsumme)",
+                              info.get("checksum") == sha1, f"Immich {info.get('checksum')}, Datei {sha1}")
+                    else:
+                        target = job.target_path or ""
+                        sidecar = f"{target}.xmp"
+                        CLEANUP_FILES.append(target)
+                        words = []
+                        if os.path.isfile(sidecar):
+                            out = subprocess.run(["exiftool", "-j", "-Subject", sidecar], capture_output=True)
+                            v = ((__import__("json").loads(out.stdout or b"[{}]") or [{}])[0]).get("Subject")
+                            words = [str(x) for x in (v if isinstance(v, list) else [v] if v else [])]
+                        check(f"{tag}-c Ablage: Video abgelegt, Sidecar mit den KI-Tags daneben",
+                              os.path.isfile(target) and f"Skitour{TS}" in words and sha1_b64(target) == sha1,
+                              f"{target} {words}")
+        finally:
+            await config_manager.set("video.thumbnail_enabled", frames_before)
+
+
 async def _last_log_id():
     from database import async_session
     from models import SystemLog
@@ -3731,6 +3881,7 @@ async def main():
         test_us38_reread_file_of_error_job,
         test_us39_recommend_only_with_file,
         test_us40_buttons_in_background,
+        test_us41_unwritable_videos,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

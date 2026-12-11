@@ -14,6 +14,7 @@ register_heif_opener()
 import logging
 
 from config import config_manager
+from inputs.common import VIDEO_EXTENSIONS
 from models import Job
 from system_logger import log_info, log_warning
 
@@ -22,9 +23,6 @@ _orphan_logger = logging.getLogger("mediaassistant.pipeline.ia02.orphan")
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tiff", ".tif", ".webp", ".gif", ".bmp", ".dng", ".cr2", ".nef", ".arw"}
 RAW_EXTENSIONS = {".dng", ".cr2", ".nef", ".arw"}
-
-
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".3gp"}
 
 
 # Format quality preference for duplicate resolution.

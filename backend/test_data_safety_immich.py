@@ -545,10 +545,17 @@ async def inbox_to_immich(box: Box, set_id: int, name: str, *, sub: str = "", sr
 
 async def keep(keep_key: str, group_key: str):
     """The 'Dieses behalten' button."""
+    import user_actions
     from routers import duplicates as dup
     with patched(dup, "log_info", tagged(dup.log_info)):
         await dup.keep_file(FakeRequest(keep_key=keep_key, group_key=group_key))
-        await settle()  # the resolution runs in the background (user_actions)
+        # The resolution runs in the background (user_actions). A simulated
+        # crash ends that task as the dying process would end it; settle()
+        # only collects it, so it is raised here, where the risk expects it.
+        for result in await asyncio.gather(*list(user_actions._TASKS), return_exceptions=True):
+            if isinstance(result, SimulatedCrash):
+                raise result
+        await settle()
 
 
 async def batch_clean_own_groups() -> dict:
@@ -990,15 +997,18 @@ async def test_r10a():
                          original_path=f"/tmp/ma_immich_{TAG}_weg/{name}", reg=reg)
     d2 = await insert_dup(box, set_id, original_key=jo.debug_key, name=f"IMG_{TAG}_10a_kopie.JPG", src=src)
     jk = await get_job(k)
-    real_resolve = dup._resolve_duplicate_group
+    # Since 3.9.0 the button claims the group in its request and carries the
+    # resolution out in the background (_finish_keep); the process dies
+    # right after that work.
+    real_finish = dup._finish_keep
 
     async def crash_before_commit(*args, **kwargs):
-        await real_resolve(*args, **kwargs)
+        await real_finish(*args, **kwargs)
         raise SimulatedCrash("deletions done, session.commit() not reached")
 
     t0 = datetime.now()
     crashed = False
-    with patched(dup, "_resolve_duplicate_group", crash_before_commit):
+    with patched(dup, "_finish_keep", crash_before_commit):
         try:
             await keep(jk.debug_key, jo.debug_key)
         except SimulatedCrash:

@@ -1,5 +1,65 @@
 # Changelog
 
+## v3.10.0 — 2026-12-11
+
+### Feature: Videos aus Camcordern und ältere Videoformate (.mts, .m2ts, .wmv, .webm)
+
+Beim Einlesen eines alten Bilderordners blieben auf Live 77 `.mts`-, 21
+`.wmv`- und ein `.webm`-Video liegen (Liste von MA-Restdateien, 2026-12-11).
+Immich nimmt alle drei Typen, MediaAssistant las sie nicht ein. Jetzt nehmen der Eingang und
+Immich Auto-Tagging auch `.mts`, `.m2ts`, `.wmv` und `.webm`.
+
+Die Videotypen standen bisher in fünf Listen, und jede war anders. IA-02 und
+IA-04 kannten weder `.mpg` noch `.mpeg`, `.vob` oder `.asf`. Solche Videos
+bekamen keine Bilder für die KI („Format .mpg nicht konvertierbar,
+KI-Analyse übersprungen“) und keinen Video-pHash für die Duplikat-Erkennung.
+Jetzt gibt es eine Liste in `inputs/common.py`. IA-01, IA-02, IA-04, die
+Vorschau und die Job-Seite lesen sie alle.
+
+### Fix: Tags und Beschreibung auch für Dateien, in die ExifTool nicht schreibt
+
+In AVI, MTS, M2TS, WMV, WebM, MKV und MPG schreibt ExifTool nicht, ebenso in
+GIF, BMP und RAW. IA-07 übersprang solche Dateien, auch im Sidecar-Modus. In
+Immich kamen dann nur die Kategorie und der Ordner an. Live MA-2026-77065
+(eine AVI): Die KI fand „Persönliches Video“, die Quelle „Kamerafoto“ und fünf
+Tags. Immich bekam nur `01 Kategorie/Persönliches Video` und den Ordner-Tag,
+ohne Quelle, Tags der KI, Ort und Beschreibung.
+
+Jetzt gilt:
+- **Sidecar-Modus:** Jedes Format bekommt seine Sidecar. Sie lässt die Datei
+  unverändert, das Format spielt keine Rolle.
+- **Direkter Modus mit Immich als Ziel:** Tags und Beschreibung gehen über die
+  API, wie beim Neu ausführen im API-Modus (`write_mode: immich_api`). Die
+  Datei bleibt unverändert.
+- **Direkter Modus mit lokaler Ablage:** wie bisher übersprungen, denn die
+  Datei kann die Tags nicht aufnehmen.
+
+Schon verarbeitete Videos dieser Typen bekommen ihre Tags mit „Neu ausführen“
+von IA-07 (IA-08 folgt). Bei `.mpg`, `.vob` und `.asf` gehören auch IA-04 und
+IA-05 mit KI dazu.
+
+### Test: US-41
+
+Neue E2E-Story US-41: echte `.MTS`-, `.wmv`-, `.webm`- und `.m2ts`-Videos aus
+einem Unterordner gegen das Dev-Immich, in Sets mit Sidecar-Modus, direktem
+Modus und lokaler Ablage. Geprüft wird:
+- Der Eingang nimmt die Videos, das `.THM` daneben nicht.
+- IA-04 zieht Bilder für die KI, IA-02 berechnet den Video-pHash.
+- In Immich stehen KI-Tags, Quelle, Ordner-Tag, Album und Beschreibung, die
+  Datei ist unverändert.
+- In der lokalen Ablage liegt die Sidecar neben dem Video.
+
+Mit dem Code von 3.9.1 sind 12 von 16 Prüfungen rot, dann bricht der Lauf ab.
+Mit 3.10.0 sind alle 25 grün.
+
+`test_data_safety_immich.py` R-10a (Absturz in der Duplikat-Auflösung) löste
+seit 3.9.0 keinen Absturz mehr aus: Der Test ersetzte
+`_resolve_duplicate_group`, „Behalten“ ruft aber seither `_claim_keep` und
+im Hintergrund `_finish_keep` auf. Dazu holte `settle()` den nachgestellten
+Absturz der Hintergrund-Aktion nur ab, statt ihn weiterzugeben. Jetzt stürzt
+der Test in `_finish_keep` ab und gibt den Absturz weiter. R-10a ist wieder
+auswertbar und grün.
+
 ## v3.9.1 — 2026-12-09
 
 ### UI: „Automatisch bereinigen“ verschwindet nicht mehr

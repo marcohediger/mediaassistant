@@ -5,11 +5,9 @@ import os
 import subprocess
 from datetime import datetime, timezone
 
-from inputs.common import FFMPEG_VIDEO_INPUT
+from inputs.common import FFMPEG_VIDEO_INPUT, VIDEO_EXTENSIONS
 
 logger = logging.getLogger("mediaassistant.pipeline.ia01")
-
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".3gp", ".mpg", ".mpeg", ".vob", ".asf"}
 
 
 async def execute(job, session) -> dict:

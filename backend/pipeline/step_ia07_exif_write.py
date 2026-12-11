@@ -48,7 +48,8 @@ async def _execute(job, session) -> dict:
     ``_previous_tag_paths_written``, ``_previous_description_written``) are
     taken out where the new run no longer has them. An Immich job in the
     rerun's API mode writes no file: the result only names what IA-08 sets
-    through the API (``write_mode: "immich_api"``).
+    through the API (``write_mode: "immich_api"``). The same goes for an
+    Immich job in direct mode whose file ExifTool cannot write (_unwritable).
 
     With the set's tag groups on (tag_groups.py) every tag is a path below
     one of the five roots, except the AI's content tags, which stay flat:
@@ -69,26 +70,23 @@ async def _execute(job, session) -> dict:
     ext = os.path.splitext(job.original_path)[1].lower()
     step_results = job.step_result or {}
     exif_data = step_results.get("IA-01", {})
-    if not api_mode:
-        if ext not in WRITABLE_EXTENSIONS:
-            return {"status": "skipped", "reason": f"format {ext} not supported for in-place tag writing"}
 
-        # Detect format/extension mismatch (e.g. JPG named as .png)
-        actual_type = (exif_data.get("file_type") or "").upper()
-        _EXT_TO_TYPES = {
-            ".jpg": {"JPEG"}, ".jpeg": {"JPEG"},
-            ".png": {"PNG"}, ".webp": {"WEBP"},
-            ".tiff": {"TIFF"}, ".tif": {"TIFF"},
-            ".heic": {"HEIC"}, ".heif": {"HEIF"},
-            ".dng": {"DNG"},
-            ".mp4": {"MP4"}, ".mov": {"MOV", "MP4"},
-        }
-        expected_types = _EXT_TO_TYPES.get(ext, set())
-        if actual_type and expected_types and actual_type not in expected_types:
-            return {
-                "status": "skipped",
-                "reason": f"format mismatch: file is {actual_type} but extension is {ext} — ExifTool cannot write safely",
-            }
+    from sets import get_set
+    processing_set = await get_set(session, job.set_id)
+    write_mode = (processing_set.metadata_write_mode if processing_set else None) or "direct"
+
+    # A sidecar leaves the file as it is, so every format gets one. Into the
+    # file itself ExifTool writes only some formats (not AVI, MTS, WMV,
+    # WebM, GIF …). Such a file of an Immich job gets its tags and
+    # description through the API (IA-08), like a rerun in API mode; before
+    # 3.10.0 it got only the category and the folder tags. A library file
+    # in direct mode stays without them.
+    unwritable = None
+    if not api_mode and write_mode != "sidecar":
+        unwritable = _unwritable(ext, exif_data)
+        if unwritable and not job.use_immich:
+            return {"status": "skipped", "reason": unwritable}
+        api_mode = bool(unwritable)
 
     ai_result = step_results.get("IA-05", {})
     ocr_result = step_results.get("IA-06", {})
@@ -184,11 +182,9 @@ async def _execute(job, session) -> dict:
                 result["keywords_removed"] = stale_keywords
         if tag_paths:
             result["tag_paths_written" if not job.dry_run else "tag_paths_planned"] = tag_paths
+        if unwritable:
+            result["reason"] = f"{unwritable}; tags and description through the Immich API"
         return result
-
-    from sets import get_set
-    processing_set = await get_set(session, job.set_id)
-    write_mode = (processing_set.metadata_write_mode if processing_set else None) or "direct"
 
     # Google Takeout: capture date and GPS from the JSON, wherever the file
     # (and in sidecar mode an existing sidecar) lacks them (R-16). IA-10
@@ -243,6 +239,25 @@ async def _execute(job, session) -> dict:
     if stale_tags:
         result["tag_paths_removed"] = stale_tags
     return result
+
+
+def _unwritable(ext: str, exif_data: dict) -> str | None:
+    """Why ExifTool cannot write into this file, or None if it can."""
+    if ext not in WRITABLE_EXTENSIONS:
+        return f"format {ext} not supported for in-place tag writing"
+    # A format/extension mismatch (e.g. JPG named as .png)
+    actual_type = (exif_data.get("file_type") or "").upper()
+    expected_types = {
+        ".jpg": {"JPEG"}, ".jpeg": {"JPEG"},
+        ".png": {"PNG"}, ".webp": {"WEBP"},
+        ".tiff": {"TIFF"}, ".tif": {"TIFF"},
+        ".heic": {"HEIC"}, ".heif": {"HEIF"},
+        ".dng": {"DNG"},
+        ".mp4": {"MP4"}, ".mov": {"MOV", "MP4"},
+    }.get(ext, set())
+    if actual_type and expected_types and actual_type not in expected_types:
+        return f"format mismatch: file is {actual_type} but extension is {ext} — ExifTool cannot write safely"
+    return None
 
 
 def _exiftool_write(args: list[str], error_label: str, path: str) -> None:

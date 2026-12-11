@@ -154,8 +154,10 @@ async def log_detail(request: Request, debug_key: str):
                               list_params=request.query_params, t=t)
 
     import user_actions
+    from inputs.common import VIDEO_EXTENSIONS
     return await render(request, "log_detail.html", {"job": job, "back": back, "back_url": back["url"],
-                                                     "work": user_actions.status(key=job.debug_key)})
+                                                     "work": user_actions.status(key=job.debug_key),
+                                                     "video_types": sorted(e[1:] for e in VIDEO_EXTENSIONS)})
 
 
 async def _dryrun_report() -> dict:

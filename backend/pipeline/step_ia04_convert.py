@@ -4,11 +4,10 @@ import os
 import subprocess
 
 from config import config_manager
-from inputs.common import FFMPEG_VIDEO_INPUT
+from inputs.common import FFMPEG_VIDEO_INPUT, VIDEO_EXTENSIONS
 
 TEMP_DIR = os.path.join(os.path.dirname(os.environ.get("DATABASE_PATH", "/app/data/mediaassistant.db")), "tmp")
 
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".3gp"}
 MAX_FRAMES = 50
 
 logger = logging.getLogger("mediaassistant.pipeline.ia04")

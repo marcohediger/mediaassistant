@@ -12,7 +12,7 @@ import tempfile
 
 from PIL import Image
 
-from inputs.common import FFMPEG_VIDEO_INPUT
+from inputs.common import FFMPEG_VIDEO_INPUT, VIDEO_EXTENSIONS
 
 logger = logging.getLogger("mediaassistant.thumbnails")
 
@@ -24,7 +24,6 @@ THUMB_SIZE = (400, 400)
 PREVIEW_SIZE = (1600, 1600)
 HEIC_EXTENSIONS = {".heic", ".heif"}
 RAW_EXTENSIONS = {".dng", ".cr2", ".nef", ".arw"}
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mts"}
 
 
 # ---------------------------------------------------------------------------

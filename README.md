@@ -336,7 +336,13 @@ Each processing set has its own base path and categories; target paths use place
 
 **Images:** JPG, JPEG, PNG, HEIC, HEIF, TIFF, WebP, GIF, BMP, DNG, CR2, NEF, ARW
 
-**Videos:** MP4, MOV, AVI, MKV, M4V, 3GP
+**Videos:** MP4, MOV, AVI, MKV, M4V, 3GP, MPG, MPEG, VOB, ASF, MTS, M2TS, WMV, WebM
+
+Into the file itself MediaAssistant writes metadata only for JPG, PNG, TIFF,
+WebP, HEIC, DNG, MP4 and MOV. In sidecar mode every other format gets an XMP
+sidecar like these; in direct mode an Immich job gets its tags and
+description through the Immich API, a file in the local library stays
+without them.
 
 ## Architecture
 

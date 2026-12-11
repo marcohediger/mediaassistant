@@ -99,7 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 {% set immich_asset_id = filepath[7:] if is_immich else '' %}
 {% set ext = filepath.rsplit('.', 1)[-1].lower() if filepath and '.' in filepath and not is_immich else '' %}
-{% set has_preview = is_immich or ext in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tiff', 'heic', 'heif', 'mp4', 'mov', 'avi', 'mkv', 'webm', 'm4v', 'mts') %}
+{% set has_preview = is_immich or ext in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tiff', 'heic', 'heif') or ext in video_types %}
 <div class="job-summary{{ ' has-preview' if has_preview else '' }}">
     {% if has_preview %}
     {# A missing file leaves a placeholder instead of a broken image #}
