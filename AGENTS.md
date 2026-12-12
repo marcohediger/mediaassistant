@@ -57,6 +57,7 @@ MediaAssistant/
 │   ├── loop_watchdog.py        # Hängt die Event-Loop > 60 s: Stacks aller Threads (faulthandler) → data/loop_stalls.log → Systemlog
 │   ├── user_actions.py         # Knöpfe mit längerer Arbeit: im Hintergrund, eine Aktion nach der anderen, /api/actions, Liste „In Bearbeitung“
 │   ├── storage.py              # Laufwerke der Sets (Eingänge, Basis-Pfade): Markierung .mediaassistant, Prüfung
+│   ├── archive_check.py        # Alte Ablage unter /archive: SHA-1 lesen, Immich fragen, löschen was Immich hat (über fileops)
 │   ├── tag_spelling.py         # Schreibweisen: Gruppen, Umlaut-Fälle, kaputte Zeichen, Übersetzung in die Sprache der Inhalte (KI)
 │   ├── content_language.py     # Sprache der Inhalte (en, de-CH): Gruppen-Namen, Prompt-Platzhalter, Geocoding-Sprache, ß → ss
 │   ├── folder_path.py          # Ordnerstruktur → Tags/Alben je nach Set-Optionen
@@ -85,6 +86,7 @@ MediaAssistant/
 │   │   ├── processing_sets.py  # JSON-API für Set-Liste und Set-Editor (Popup)
 │   │   ├── reruns.py           # /api/reruns: Module, Vorschau, Auftrag, Fortschritt, Abbrechen
 │   │   ├── tools.py            # Register "Werkzeuge": Tag-Aufräumen, Schreibweisen, leere Tags
+│   │   ├── archive.py          # Werkzeug "Alte Ablage aufräumen" (/tools/ablage), nur hinter dem Login
 │   │   ├── diagnostics.py      # Nur-lesende Diagnose-API (Token aus Einstellungen)
 │   │   └── auth_oidc.py
 │   ├── templates/              # Jinja2 HTML (_icons.html = SVG-Sprite, _status.html = Status-Badge)
@@ -320,6 +322,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung (`maintenance_results`, #57) über die Diagnose-API: begrenzte Listen, Vorschau „Schreibweisen zusammenführen“ über `?task=`, „Verwaiste aufräumen“ mit Grund und `?status=orphan&since=`, nach einem Neustart der App noch da, Zugriff nur mit Token; zu Unrecht Verwaiste (W: leeres Ziel mit Asset, von MA gesperrt, Zurückholen); Teile wählbar | `docker exec mediaassistant-dev python /app/test_maintenance_results.py [B T O R A W]` |
 | `backend/test_ffmpeg_input.py` | ffmpeg/ffprobe nur mit den Demuxern der Video-Container (`-format_whitelist`, `inputs/common.py` `FFMPEG_VIDEO_INPUT`): echte Videos aller Container durch IA-01, IA-04 und die Vorschau (F1), DASH-Manifest als `.mp4` erreicht libxml2 nicht (F2, CVE-2026-6653) | `docker exec mediaassistant-dev python /app/test_ffmpeg_input.py [F1 F2]` |
 | `backend/test_storage.py` | Fehlendes Laufwerk (`storage.py`): Regeln der Markierung, `fileops` verweigert vor dem Intent, Prüfen markiert nichts als fehlend, Abgleich lässt offen, Watchdog, Parken aus „Review", Retry, Scanner, Pause von Hand, Knopf „neu markieren", Wartung „Verwaiste aufräumen" und „Erledigte Duplikat-Fehler aufräumen" ohne Laufwerk; Teile wählbar | `docker exec mediaassistant-dev python /app/test_storage.py [S1 … S12]` |
+| `backend/test_archive.py` | Alte Ablage (`archive_check.py`) gegen echtes Immich: Ordnerwahl und Ablehnungen (ausserhalb, Link nach draussen, Markierung), Prüfen (in Immich, nur im Papierkorb, nicht da, andere Namen, übersprungene Dateien und Ordner, zweite Prüfung ohne Lesen), Löschen (Anzahl geändert, Immich erneut gefragt, geänderte Datei bleibt, Vorschaubilder und leere Ordner, Protokoll und Systemlog je Datei), Diagnose nur lesend, Abbrechen; Teile wählbar | `docker exec mediaassistant-dev python /app/test_archive.py [P C D G F X]` |
 | `backend/test_loop_watchdog.py` | Wächter der Event-Loop (`loop_watchdog.py`): blockierte Loop → Stacks aller Threads mit der blockierenden Funktion im Systemlog, Abzug eines beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei normaler Loop | `docker exec mediaassistant-dev python /app/test_loop_watchdog.py` |
 
 ### KI für Testläufe: Modell von Live oder externe schnelle KI
@@ -420,6 +423,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-40: Knöpfe im Hintergrund** | Zwei Gruppen „Behalten“ und ein Job löschen, wie die Seite sie schickt → sofort beantwortet, die Gruppe steht unter „In Bearbeitung“, zweiter Klick auf sie abgelehnt (`keep_busy`), die drei Aktionen laufen nacheinander (Systemlog), Ergebnis wie bisher |
 | **US-41: Videos ohne Schreibzugriff** | Echte `.MTS`, `.wmv`, `.webm`, `.m2ts` aus einem Unterordner → der Eingang nimmt sie (das `.THM` daneben nicht), IA-04 zieht Bilder für die KI, Video-pHash; Sidecar-Modus legt eine Sidecar an, der direkte Modus schickt Tags und Beschreibung über die API → in Immich KI-Tags, Quelle, Ordner-Tag, Album und Beschreibung, Datei unverändert; lokale Ablage mit Sidecar daneben |
 | **US-42: Spender teilen eine Datei** | Drei gleiche Dateien gleichen Namens aus drei Ordnern → zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → „Behalten“ bzw. „Alle löschen“: beide Spender gelöscht, die Datei im Papierkorb des Sets, kein Rest ohne Job; Reste des alten Codes → Reparatur beim Start: Original abgelegt → Papierkorb, sonst Spender wieder Fehler, Retry verarbeitet neu |
+| **US-43: Alte Ablage** | Zwei Bilder durch die Pipeline nach Immich (Sidecar- und direkter Modus), ihre Originale und ein nie eingelesenes in `/archive` → Prüfen: nur das Original aus dem Sidecar-Modus ist in Immich → Löschen: es ist weg, die anderen bleiben, das Bild in Immich unverändert |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -522,6 +526,12 @@ Kurzfassung. Grundsätze, Datenmodell und die Risiken R-01 … R-26 stehen in
   der nach einem Absturz neu läuft, holt sein schon erledigtes Ergebnis über
   `fileops.last_result()` (IA-08 und der Worker-Download nach einem
   abgebrochenen Ersetzen in Immich, R-10e).
+- **Dateien ohne Job** (alte Ablage unter `/archive`, `archive_check.py`)
+  löscht nur `fileops.remove_archive_file`: Zeile `purge` mit `src_kind
+  archive` und `job_id NULL`, vorher und nachher im Systemlog. Nur solange
+  Immich den Inhalt eben bestätigt hat (nicht im Papierkorb) und die Datei
+  noch die gelesene ist; nie in einem Ordner von MediaAssistant
+  (`storage.managed`) und nie ein Exemplar aus dem Register.
 - **Eine Quelle für die Ansicht.** Vorlagen und Skripte lesen den Status
   der Module nur über `job_view.module_blocks()` (direkt oder über
   `routers/history.py`), nie `jobs.step_result` selbst.

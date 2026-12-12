@@ -1,0 +1,479 @@
+{% extends "base.html" %}
+{% block title %}{{ t.archive.title }} — MediaAssistant{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/css/pages/history.css?v={{ asset_v }}">
+<link rel="stylesheet" href="/static/css/pages/archive.css?v={{ asset_v }}">{% endblock %}
+{% block content %}
+{% from "_work.html" import work_panel with context %}
+{% set a = t.archive %}
+{% macro icon(name, size=16) -%}
+<svg class="ui-i" width="{{ size }}" height="{{ size }}" aria-hidden="true" focusable="false"><use href="#ui-i-{{ name }}"/></svg>
+{%- endmacro %}
+
+<div class="ui-page-head">
+    <div class="ui-page-head-text">
+        <a class="ui-page-back" href="/tools">{{ icon('chevron-left') }}{{ t.history.back_tools }}</a>
+        <h1 class="ui-page-title">{{ a.title }}</h1>
+        <p class="ui-page-sub">{{ a.sub }}</p>
+    </div>
+</div>
+
+<div class="ui-stack ui-stack-lg">
+
+{{ work_panel('ar-work') }}
+
+{% if not mounted %}
+<div class="ui-alert is-warning" role="status">
+    {{ icon('alert-triangle', 18) }}
+    <div class="ui-alert-body">
+        <p class="ui-alert-title">{{ a.not_mounted_title }}</p>
+        <p class="ui-alert-text">{{ a.not_mounted_text | replace('{root}', archive_root) }}</p>
+        <pre class="ar-compose"><code>    volumes:
+      - /volume1/…/alte-ablage:{{ archive_root }}</code></pre>
+    </div>
+</div>
+{% else %}
+
+<section class="ui-card" aria-labelledby="ar-folder-title">
+    <div class="ui-card-head">
+        <span class="ui-icon-tile is-accent">{{ icon('folder', 18) }}</span>
+        <div class="ui-card-head-text">
+            <h2 class="ui-card-title" id="ar-folder-title">{{ a.folder_title }}</h2>
+            <p class="ui-card-desc">{{ a.folder_desc }}</p>
+        </div>
+    </div>
+    <div class="ui-card-body ui-stack">
+        <nav class="ar-crumbs" id="ar-crumbs" aria-label="{{ a.folder_title }}"></nav>
+        <div id="ar-folders" class="ar-folders" aria-busy="true"></div>
+        <form id="ar-check-form" action="/tools/ablage/check" method="post" class="ui-stack">
+            <input type="hidden" name="folder" id="ar-check-folder" value="">
+            {% if accounts | length > 1 %}
+            <div class="ui-field">
+                <label class="ui-label" for="ar-account">{{ a.account_label }}</label>
+                <select class="ui-select" id="ar-account" name="account">
+                    {% for acc in accounts %}<option value="{{ acc.id }}">{{ acc.label or a.account_default }}</option>{% endfor %}
+                </select>
+            </div>
+            {% else %}
+            <input type="hidden" name="account" id="ar-account" value="0">
+            {% endif %}
+            <div class="ui-row">
+                <button type="submit" class="ui-btn ui-btn-primary" id="ar-check-btn">{{ icon('search') }}<span id="ar-check-label">{{ a.check_btn }}</span></button>
+                <p class="ui-hint">{{ a.check_hint }}</p>
+            </div>
+        </form>
+    </div>
+</section>
+
+<section class="ui-card" id="ar-run" aria-labelledby="ar-run-title" hidden>
+    <div class="ui-card-body ui-stack">
+        <div class="ui-progress-meta"><strong id="ar-run-title"></strong><span class="ui-tabular" id="ar-run-count"></span></div>
+        <div class="ui-progress" id="ar-run-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="ar-run-title">
+            <div class="ui-progress-bar" style="width:0%"></div>
+        </div>
+        <p class="ar-run-line ui-muted" id="ar-run-line" aria-live="polite"></p>
+        <div><button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" id="ar-cancel">{{ icon('x') }}{{ a.cancel }}</button></div>
+    </div>
+</section>
+
+<section class="ui-card" id="ar-result" aria-labelledby="ar-result-title" hidden>
+    <div class="ui-card-head">
+        <span class="ui-icon-tile is-success">{{ icon('cloud', 18) }}</span>
+        <div class="ui-card-head-text">
+            <h2 class="ui-card-title" id="ar-result-title">{{ a.result_title }}</h2>
+            <p class="ui-card-desc" id="ar-result-meta"></p>
+        </div>
+    </div>
+    <div class="ui-card-body ui-stack">
+        <div id="ar-result-alert"></div>
+        <div class="ui-stats" id="ar-stats"></div>
+        <p class="ui-muted ar-note" id="ar-other"></p>
+        <p class="ui-muted ar-note" id="ar-managed" hidden></p>
+        <p class="ui-muted ar-note" id="ar-problems" hidden></p>
+        <p class="ar-note" id="ar-last-delete" hidden></p>
+    </div>
+    <form id="ar-delete-form" action="/tools/ablage/delete" method="post">
+        <input type="hidden" name="folder" id="ar-del-folder">
+        <input type="hidden" name="account" id="ar-del-account">
+        <input type="hidden" name="expected" id="ar-del-expected">
+        <div class="ui-card-body ui-stack ar-delete">
+            <div>
+                <h3 class="ar-delete-title">{{ a.delete_title }}</h3>
+                <p class="ui-card-desc">{{ a.delete_desc }}</p>
+            </div>
+            <div class="ui-alert is-warning" role="note">{{ icon('alert-triangle', 18) }}<div class="ui-alert-body"><p class="ui-alert-text">{{ a.delete_warn }}</p></div></div>
+            <div class="ui-option-list">
+                <label class="ui-option">
+                    <span class="ui-option-text">
+                        <span class="ui-option-title">{{ a.prune_title }}</span>
+                        <span class="ui-option-desc">{{ a.prune_desc }}</span>
+                    </span>
+                    <span class="ui-switch"><input type="checkbox" role="switch" name="prune" value="1" checked><span class="ui-switch-track"></span></span>
+                </label>
+            </div>
+        </div>
+        <div class="ui-card-foot ui-card-foot-end">
+            <button type="submit" class="ui-btn ui-btn-danger" id="ar-delete-btn" disabled>{{ icon('trash') }}<span id="ar-delete-label">{{ a.delete_none }}</span></button>
+        </div>
+    </form>
+</section>
+
+<section aria-labelledby="ar-list-title" id="ar-list-section" hidden>
+    <div class="ui-section-head">
+        <div class="ui-section-head-text"><h2 class="ui-section-title" id="ar-list-title">{{ a.list_title }}</h2></div>
+        <a class="ui-btn ui-btn-secondary ui-btn-sm" id="ar-export" href="#">{{ icon('download') }}{{ a.export }}</a>
+    </div>
+    <div class="ui-toolbar">
+        <div class="ui-segmented" role="group" aria-label="{{ a.col_finding }}" id="ar-filter">
+            <button type="button" class="ui-seg" data-finding="" aria-pressed="true">{{ a.filter_all }} <span class="ui-count" data-count="">0</span></button>
+            {% for f in ['in_immich', 'trashed', 'missing', 'unreadable', 'deleted'] %}
+            <button type="button" class="ui-seg" data-finding="{{ f }}" aria-pressed="false">{{ a['finding_' ~ f] }} <span class="ui-count" data-count="{{ f }}">0</span></button>
+            {% endfor %}
+        </div>
+    </div>
+    <div id="ar-list" aria-busy="true"></div>
+    <nav class="ui-pagination" id="ar-pages" aria-label="{{ t.logs.page }}" hidden>
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" data-page="prev">{{ icon('chevron-left') }}{{ t.history.prev }}</button>
+        <span class="ui-pagination-info" id="ar-page-info"></span>
+        <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" data-page="next">{{ t.history.next }}{{ icon('chevron-right') }}</button>
+    </nav>
+</section>
+{% endif %}
+</div>
+
+<script id="ar-text" type="application/json">{{ a | tojson }}</script>
+<script id="ar-work-first" type="application/json">{{ work | tojson }}</script>
+{% if mounted %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const A = JSON.parse(document.getElementById("ar-text").textContent);
+    const H = MA.history;
+    const $ = (id) => document.getElementById(id);
+    const lang = document.documentElement.lang || "de";
+    const num = new Intl.NumberFormat(lang);
+    const FINDINGS = ["in_immich", "trashed", "missing", "unreadable", "deleted"];
+    const TONES = {in_immich: "is-success", trashed: "is-warning", missing: "is-neutral", unreadable: "is-error", deleted: "is-info"};
+    let folder = "";          // folder shown in the chooser
+    let last = null;          // last check result
+    let list = {finding: "", page: 1};
+    let pollTimer = null;
+
+    function fill(text, vars) {
+        return String(text || "").replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m));
+    }
+    function size(bytes) {
+        const units = ["B", "KB", "MB", "GB", "TB"];
+        let v = bytes || 0, i = 0;
+        while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+        return new Intl.NumberFormat(lang, {maximumFractionDigits: i >= 2 ? 1 : 0}).format(v) + " " + units[i];
+    }
+    function duration(s) {
+        if (s == null) return "";
+        if (s < 90) return fill(A.seconds, {n: Math.max(1, Math.round(s))});
+        if (s < 5400) return fill(A.minutes, {n: Math.round(s / 60)});
+        return fill(A.hours, {n: new Intl.NumberFormat(lang, {maximumFractionDigits: 1}).format(s / 3600)});
+    }
+    function when(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        return isNaN(d) ? iso : d.toLocaleString(lang, {dateStyle: "medium", timeStyle: "short"});
+    }
+    function shownFolder(rel) { return "/" + (rel || ""); }
+    function noteText(note) { return note ? (A["note_" + note] || note) : ""; }
+
+    // ── Folder chooser ──
+    async function openFolder(rel) {
+        const box = $("ar-folders");
+        box.setAttribute("aria-busy", "true");
+        let data;
+        try {
+            const resp = await fetch("/tools/ablage/api/folders?" + new URLSearchParams({path: rel || ""}), {headers: {"Accept": "application/json"}});
+            if (!resp.ok) throw new Error("HTTP " + resp.status);
+            data = await resp.json();
+        } catch (err) {
+            box.removeAttribute("aria-busy");
+            box.replaceChildren(H.state(A.load_failed + " (" + err.message + ")", true));
+            return;
+        }
+        folder = data.path;
+        $("ar-check-folder").value = folder;
+        $("ar-check-label").textContent = folder ? fill(A.check_btn_folder, {folder: shownFolder(folder)}) : A.check_btn;
+        $("ar-check-btn").dataset.managed = data.managed ? "1" : "0";
+        $("ar-check-btn").disabled = !!data.managed || wasRunning;
+        const crumbs = $("ar-crumbs");
+        const parts = folder ? folder.split("/") : [];
+        const items = [H.iconEl("button", "ui-btn ui-btn-ghost ui-btn-sm", "hard-drive", data.root, 14)];
+        items[0].type = "button";
+        items[0].dataset.path = "";
+        parts.forEach(function (p, i) {
+            items.push(H.iconEl("span", "ar-crumb-sep", "chevron-right", null, 14));
+            const b = H.el("button", "ui-btn ui-btn-ghost ui-btn-sm", p);
+            b.type = "button";
+            b.dataset.path = parts.slice(0, i + 1).join("/");
+            if (i === parts.length - 1) b.setAttribute("aria-current", "page");
+            items.push(b);
+        });
+        crumbs.replaceChildren(...items);
+        box.removeAttribute("aria-busy");
+        if (data.error) { box.replaceChildren(H.state(data.error, true)); return; }
+        if (!data.folders.length) { box.replaceChildren(H.el("p", "ui-muted ar-note", A.folder_none)); return; }
+        const ul = H.el("ul", "ar-folder-list");
+        data.folders.forEach(function (f) {
+            const li = H.el("li");
+            const b = H.iconEl("button", "ar-folder" + (f.managed ? " is-managed" : ""), "folder", null, 16);
+            b.type = "button";
+            b.dataset.path = f.path;
+            b.appendChild(H.el("span", "ar-folder-name", f.name));
+            if (f.managed) b.appendChild(H.badge(A.folder_managed, "is-neutral"));
+            li.appendChild(b);
+            ul.appendChild(li);
+        });
+        box.replaceChildren(ul);
+    }
+    $("ar-crumbs").addEventListener("click", function (ev) {
+        const b = ev.target.closest("[data-path]");
+        if (b) openFolder(b.dataset.path);
+    });
+    $("ar-folders").addEventListener("click", function (ev) {
+        const b = ev.target.closest("[data-path]");
+        if (b) openFolder(b.dataset.path);
+    });
+
+    // ── Starting, background work ──
+    const firstWork = JSON.parse(document.getElementById("ar-work-first").textContent) || {};
+    const work = MA.work.watch({
+        url: "/api/actions?page=archive", seq: firstWork.seq, pending: firstWork.pending,
+        panel: $("ar-work"), notices: $("ar-work-notices"),
+        finished: function () { refresh(); },
+    });
+    async function send(form) {
+        let answer;
+        try {
+            answer = await MA.work.send(form);
+        } catch (err) {
+            answer = {ok: false, notice: {tone: "error", text: MA.work.text(MA.work.strings().send_failed, {detail: err.message})}};
+        }
+        if (answer.notice) work.notice(answer.notice.tone, answer.notice.text);
+        if (answer.ok && answer.action) { work.add(answer.action); poll(); }
+    }
+    $("ar-check-form").addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        send(ev.target);
+    });
+    $("ar-delete-form").addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const c = last && last.counts && last.counts.in_immich || {files: 0, bytes: 0};
+        const ok = await MA.confirm({
+            title: A.confirm_title, ok: A.confirm_ok, danger: true,
+            text: fill(A.confirm_text, {n: num.format(c.files), size: size(c.bytes), folder: shownFolder(last.folder)}),
+        });
+        if (ok) send(ev.target);
+    });
+    $("ar-cancel").addEventListener("click", async function () {
+        $("ar-cancel").disabled = true;
+        try { await fetch("/tools/ablage/cancel", {method: "POST"}); } catch (_) {}
+        poll();
+    });
+
+    // ── Progress ──
+    function showRun(run) {
+        const box = $("ar-run");
+        box.hidden = !run;
+        $("ar-check-btn").disabled = !!run || $("ar-check-btn").dataset.managed === "1";
+        if (!run) { $("ar-cancel").disabled = false; return; }
+        $("ar-run-title").textContent = (run.kind === "check" ? A.run_check : A.run_delete) + " · " + shownFolder(run.folder);
+        const pct = run.bytes_total ? Math.min(100, Math.round(100 * run.bytes_done / run.bytes_total))
+            : (run.files_total ? Math.round(100 * run.files_done / run.files_total) : 0);
+        const bar = $("ar-run-bar");
+        bar.classList.toggle("is-indeterminate", run.phase === "starting" || run.phase === "listing");
+        bar.setAttribute("aria-valuenow", String(pct));
+        bar.firstElementChild.style.width = pct + "%";
+        $("ar-run-count").textContent = run.files_total ? fill(A.files_of, {done: num.format(run.files_done), total: num.format(run.files_total)}) : "";
+        const bits = [A["phase_" + run.phase] || run.phase];
+        if (run.bytes_total) bits.push(fill(A.bytes_of, {done: size(run.bytes_done), total: size(run.bytes_total)}));
+        if (run.bytes_per_s) bits.push(fill(A.speed, {rate: size(run.bytes_per_s)}));
+        if (run.seconds_left != null) bits.push(fill(A.eta, {time: duration(run.seconds_left)}));
+        if (run.current) bits.push(run.current);
+        if (run.cancelling) bits.unshift(A.cancelling);
+        $("ar-run-line").textContent = bits.join(" · ");
+        $("ar-cancel").disabled = !!run.cancelling;
+    }
+
+    // ── Result of the last check ──
+    function showResult(st) {
+        last = st.last && st.last.check || null;
+        const del = st.last && st.last.delete || null;
+        const box = $("ar-result");
+        box.hidden = !last;
+        $("ar-list-section").hidden = !last;
+        if (!last) return;
+        $("ar-result-meta").textContent = fill(A.result_meta, {folder: shownFolder(last.folder), when: when(last.finished)});
+        const alertBox = $("ar-result-alert");
+        alertBox.replaceChildren();
+        if (last.error || last.cancelled) {
+            const a = H.iconEl("div", "ui-alert " + (last.error ? "is-error" : "is-info"), last.error ? "alert-circle" : "info", null, 18);
+            const body = H.el("div", "ui-alert-body");
+            body.appendChild(H.el("p", "ui-alert-text", last.error ? fill(A.result_error, {detail: A["msg_" + last.error] ? fill(A["msg_" + last.error], {}) : last.error}) : A.result_cancelled));
+            a.appendChild(body);
+            alertBox.appendChild(a);
+        }
+        const counts = last.counts || {};
+        const stats = FINDINGS.filter((f) => f !== "deleted" || counts.deleted).map(function (f) {
+            const c = counts[f] || {files: 0, bytes: 0};
+            const tile = H.el("button", "ui-stat is-compact " + TONES[f]);
+            tile.type = "button";
+            tile.dataset.finding = f;
+            tile.append(H.el("span", "ui-stat-label", A["finding_" + f]), H.el("span", "ui-stat-value", num.format(c.files)),
+                        H.el("span", "ui-stat-sub", size(c.bytes) + " · " + A["finding_" + f + "_desc"]));
+            return tile;
+        });
+        $("ar-stats").replaceChildren(...stats);
+        $("ar-other").textContent = fill(A.other_files, {n: num.format(last.other_files || 0), size: size(last.other_bytes || 0), skipped: num.format(last.skipped_files || 0)});
+        const managed = last.managed_folders || [];
+        $("ar-managed").hidden = !managed.length;
+        $("ar-managed").textContent = fill(A.managed_folders, {folders: managed.map(shownFolder).join(", ")});
+        const problems = last.problems || [];
+        $("ar-problems").hidden = !problems.length;
+        if (problems.length) $("ar-problems").textContent = fill(A.problems, {n: num.format(last.problems_total || problems.length), first: shownFolder(problems[0].path) + " (" + problems[0].why + ")"});
+        const lastDel = $("ar-last-delete");
+        lastDel.hidden = !del || del.folder !== last.folder;
+        if (del && !lastDel.hidden) {
+            const kept = Object.values(del.kept || {}).reduce((s, n) => s + n, 0);
+            lastDel.textContent = del.error ? fill(A.last_delete_error, {when: when(del.finished), detail: del.error})
+                : fill(A.last_delete, {when: when(del.finished), deleted: num.format(del.deleted || 0), size: size(del.deleted_bytes || 0), kept: num.format(kept), folders: num.format(del.folders_removed || 0)});
+        }
+        const c = counts.in_immich || {files: 0, bytes: 0};
+        $("ar-del-folder").value = last.folder;
+        $("ar-del-account").value = last.account || 0;
+        $("ar-del-expected").value = c.files;
+        const running = !!st.running;
+        $("ar-delete-btn").disabled = running || !c.files;
+        $("ar-delete-label").textContent = c.files ? fill(A.delete_btn, {n: num.format(c.files), size: size(c.bytes)}) : A.delete_none;
+        $("ar-export").href = "/tools/ablage/export.csv?" + new URLSearchParams({folder: last.folder, finding: list.finding});
+    }
+    $("ar-stats").addEventListener("click", function (ev) {
+        const b = ev.target.closest("[data-finding]");
+        if (!b) return;
+        list = {finding: b.dataset.finding, page: 1};
+        loadList();
+        $("ar-list-section").scrollIntoView({behavior: "smooth", block: "start"});
+    });
+
+    // ── File list ──
+    async function loadList() {
+        if (!last) return;
+        const box = $("ar-list");
+        box.setAttribute("aria-busy", "true");
+        let data;
+        try {
+            const q = new URLSearchParams({folder: last.folder, finding: list.finding, page: list.page});
+            const resp = await fetch("/tools/ablage/api/files?" + q, {headers: {"Accept": "application/json"}});
+            if (!resp.ok) throw new Error("HTTP " + resp.status);
+            data = await resp.json();
+        } catch (err) {
+            box.removeAttribute("aria-busy");
+            box.replaceChildren(H.state(A.load_failed + " (" + err.message + ")", true));
+            return;
+        }
+        box.removeAttribute("aria-busy");
+        let all = 0;
+        FINDINGS.forEach(function (f) { all += (data.counts[f] || {}).files || 0; });
+        document.querySelectorAll("#ar-filter [data-count]").forEach(function (el) {
+            el.textContent = num.format(el.dataset.count ? ((data.counts[el.dataset.count] || {}).files || 0) : all);
+        });
+        $("ar-filter").querySelectorAll(".ui-seg").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.finding === data.finding ? "true" : "false"); });
+        $("ar-export").href = "/tools/ablage/export.csv?" + new URLSearchParams({folder: data.folder, finding: data.finding});
+        const pages = $("ar-pages");
+        if (!data.files.length) {
+            box.replaceChildren(H.el("div", "ui-card ui-card-body ui-muted", A.list_empty));
+            pages.hidden = true;
+            return;
+        }
+        const card = H.el("div", "ui-table-card");
+        const table = H.el("table", "ui-table ar-table");
+        table.setAttribute("aria-label", A.list_title);
+        const hr = H.el("tr");
+        [["col_file"], ["col_size", "ui-num"], ["col_finding"], ["col_immich", "ui-col-actions"]].forEach(function (c) {
+            const th = H.el("th", c[1] || "", A[c[0]]);
+            th.scope = "col";
+            hr.appendChild(th);
+        });
+        const head = H.el("thead");
+        head.appendChild(hr);
+        const body = H.el("tbody");
+        data.files.forEach(function (f) {
+            const tr = H.el("tr");
+            const name = H.el("th", "ar-c-file");
+            name.scope = "row";
+            const code = H.el("code", "ui-path", f.path);
+            code.title = f.path;
+            name.appendChild(MA.copyable(code, f.path, "path", true));
+            const sz = H.el("td", "ui-num ui-tabular", size(f.size));
+            const res = H.el("td");
+            res.appendChild(H.badge(A["finding_" + f.finding] || f.finding, TONES[f.finding]));
+            if (f.note) res.appendChild(H.el("span", "ar-file-note", noteText(f.note)));
+            const act = H.el("td", "ui-col-actions");
+            if (f.asset_url && f.finding !== "missing") {
+                const link = H.iconEl("a", "ui-icon-btn ui-icon-btn-sm", "external-link", null, 16);
+                link.href = f.asset_url;
+                link.target = "_blank";
+                link.rel = "noopener";
+                link.title = A.open_immich;
+                link.setAttribute("aria-label", A.open_immich + ": " + f.path);
+                act.appendChild(link);
+            }
+            tr.append(name, sz, res, act);
+            body.appendChild(tr);
+        });
+        table.append(head, body);
+        card.appendChild(table);
+        box.replaceChildren(card);
+        pages.hidden = data.pages <= 1;
+        $("ar-page-info").textContent = fill(A.page, {page: data.page, pages: data.pages});
+        pages.querySelector('[data-page="prev"]').disabled = data.page <= 1;
+        pages.querySelector('[data-page="next"]').disabled = data.page >= data.pages;
+        list.page = data.page;
+        list.pages = data.pages;
+    }
+    $("ar-filter").addEventListener("click", function (ev) {
+        const b = ev.target.closest(".ui-seg");
+        if (!b) return;
+        list = {finding: b.dataset.finding, page: 1};
+        loadList();
+    });
+    $("ar-pages").addEventListener("click", function (ev) {
+        const b = ev.target.closest("[data-page]");
+        if (!b) return;
+        list.page = Math.min(list.pages || 1, Math.max(1, list.page + (b.dataset.page === "next" ? 1 : -1)));
+        loadList();
+    });
+
+    // ── Status: polled while something runs ──
+    let wasRunning = false;
+    async function refresh() {
+        let st;
+        try {
+            const resp = await fetch("/tools/ablage/api/status", {headers: {"Accept": "application/json"}});
+            if (!resp.ok) throw new Error("HTTP " + resp.status);
+            st = await resp.json();
+        } catch (_) {
+            return null;
+        }
+        showRun(st.running);
+        const folderBefore = last && last.folder;
+        showResult(st);
+        if (!st.running || !wasRunning || (last && last.folder !== folderBefore)) loadList();
+        wasRunning = !!st.running;
+        return st;
+    }
+    async function poll() {
+        clearTimeout(pollTimer);
+        const st = await refresh();
+        if (st && st.running) pollTimer = setTimeout(poll, 2000);
+    }
+
+    openFolder(new URLSearchParams(location.search).get("folder") || "");
+    poll();
+});
+</script>
+{% endif %}
+{% endblock %}

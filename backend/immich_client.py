@@ -1267,6 +1267,41 @@ async def find_asset_by_checksum(checksum: str, *, api_key: str | None = None) -
     return None
 
 
+CHECKSUM_BATCH = 1000
+
+
+async def check_checksums(checksums, *, api_key: str | None = None) -> dict[str, dict]:
+    """Which of these contents the account holds: {checksum: {"id", "isTrashed"}}
+    for every one Immich knows, also in its trash (bulk-upload-check, as
+    find_asset_by_checksum, one request per CHECKSUM_BATCH). Raises when
+    Immich cannot answer or answers for other entries than asked."""
+    checksums = list(dict.fromkeys(c for c in checksums if c))
+    url, api_key = await _resolve_api_key(api_key)
+    if not url or not api_key:
+        raise RuntimeError("Immich URL or API key not configured")
+    found: dict[str, dict] = {}
+    async with httpx.AsyncClient(timeout=120) as client:
+        for start in range(0, len(checksums), CHECKSUM_BATCH):
+            chunk = checksums[start:start + CHECKSUM_BATCH]
+            resp = await client.post(
+                f"{url}/api/assets/bulk-upload-check",
+                headers={"x-api-key": api_key, "Content-Type": "application/json"},
+                json={"assets": [{"id": str(i), "checksum": c} for i, c in enumerate(chunk)]},
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"Immich bulk-upload-check failed: HTTP {resp.status_code} — "
+                    f"{_server_message(resp) or resp.text[:120]}")
+            results = (resp.json() or {}).get("results") or []
+            if sorted(str(r.get("id")) for r in results) != sorted(str(i) for i in range(len(chunk))):
+                raise RuntimeError("Immich bulk-upload-check answered for other entries than asked")
+            for result in results:
+                if result.get("reason") == "duplicate" and result.get("assetId"):
+                    found[chunk[int(result["id"])]] = {"id": result["assetId"],
+                                                       "isTrashed": bool(result.get("isTrashed"))}
+    return found
+
+
 async def set_asset_rating(asset_id: str, rating: int, *, api_key: str | None = None) -> None:
     """Set an asset's rating (PUT /api/assets/{id})."""
     url, api_key = await _resolve_api_key(api_key)

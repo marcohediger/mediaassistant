@@ -26,6 +26,9 @@ services:
       - mediaassistant-data:/app/data
       - ${INBOX_PATH}:/inbox
       - ${UPLOAD_LOCATION}:/library
+      # Optional: an old picture archive for Werkzeuge → Alte Ablage aufräumen
+      # (writable, so that files Immich already holds can be deleted)
+      # - /pfad/zur/alten/ablage:/archive
     env_file:
       - .env
     environment:

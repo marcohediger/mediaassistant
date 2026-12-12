@@ -1,5 +1,59 @@
 # Changelog
 
+## v3.11.0 — 2026-12-12
+
+### Feature: Werkzeug „Alte Ablage aufräumen“
+
+Ist eine alte Bilderablage durch MediaAssistant nach Immich gegangen, liegen
+ihre Originale weiter auf dem NAS. Das Windows-Werkzeug MA-InImmich sucht die
+heraus, die Immich schon hat. Es muss dafür jede Datei ganz lesen und war über
+das Netz zu langsam: 8 Videos (3,7 GB) dauerten 5 Minuten, etwa 12 MB/s.
+
+Das neue Werkzeug unter Werkzeuge → „Alte Ablage aufräumen“ macht dasselbe im
+Container, direkt auf dem NAS. Der Ordner der alten Ablage wird als `/archive`
+eingebunden (mit Schreibrecht). In `docker-compose.yml` und
+`docker-compose.synology.yml` steht dafür eine auskommentierte Zeile.
+
+- **Prüfen** liest jedes Bild und Video unter dem gewählten Ordner, berechnet
+  die SHA-1 und fragt Immich (`bulk-upload-check`), ob das Konto diesen Inhalt
+  hat. Ergebnis je Datei: in Immich, nur im Papierkorb von Immich, nicht in
+  Immich oder nicht lesbar. Der Name spielt keine Rolle. Ausgelassen werden
+  andere Dateitypen, leere Dateien, System-Dateien, Links, Synology-Ordner
+  (`@eaDir`, `#recycle` …) und jeder Ordner von MediaAssistant: Eingänge,
+  Ablage, Daten, auch wenn er nur seine Markierung `.mediaassistant` trägt oder
+  ein zweites Mal eingebunden ist. Eine schon geprüfte, unveränderte Datei
+  (gleiche Grösse und Änderungszeit) wird nicht noch einmal gelesen. Eine
+  abgebrochene Prüfung geht deshalb beim nächsten Mal schnell weiter.
+- **Löschen** nimmt nur die Dateien „In Immich“, in Paketen zu 500. Vor jedem
+  Paket muss jede Datei noch die gelesene sein, und Immich wird erneut gefragt.
+  Eine Datei, die Immich nicht mehr hat oder nur noch im Papierkorb, bleibt.
+  Die Synology-Vorschaubilder einer gelöschten Datei gehen mit, leer gewordene
+  Ordner auf Wunsch auch. Gelöscht wird endgültig: Was ein Container löscht,
+  landet nicht im Papierkorb der Synology.
+- Jede gelöschte Datei steht im Protokoll der Dateioperationen (`purge`, Art
+  `archive`, ohne Job) und vorher und nachher im Systemlog. Ebenso Start und
+  Ende jeder Prüfung und jedes Pakets.
+- Prüfen und Löschen laufen im Hintergrund in einer eigenen Spur, mit Fortschritt,
+  Restzeit und Abbrechen. Die Duplikat-Seite und die anderen Werkzeuge bleiben
+  frei. Die Liste der Dateien lässt sich filtern und als CSV herunterladen.
+  Ein Link zeigt das Bild in Immich.
+- Starten lässt sich beides nur auf der Seite, hinter dem Login. Die
+  Diagnose-API zeigt nur die Zusammenfassung (`archive`, ausführlich unter
+  `?task=archive`) und hat keinen Weg zum Löschen.
+
+Das funktioniert, weil MediaAssistant im Sidecar-Modus (Live) die Dateien
+unverändert hochlädt. Im direkten Modus schreibt es vor dem Hochladen in die
+Datei. Das Original hat dann eine andere Prüfsumme, gilt als „Nicht in Immich“
+und bleibt liegen.
+
+### Test
+
+`test_archive.py` (neu, 49 Prüfungen gegen das echte Dev-Immich) und E2E
+US-43: zwei Bilder durch die Pipeline nach Immich, im Sidecar- und im direkten
+Modus, ihre Originale und ein nie eingelesenes Bild in der alten Ablage. Nur
+das Original aus dem Sidecar-Modus wird gefunden und gelöscht, das Bild in
+Immich bleibt unverändert.
+
 ## v3.10.1 — 2026-12-11
 
 ### Fix: Duplikat-Auflösung liess Dateien ohne Job im Duplikat-Ordner liegen

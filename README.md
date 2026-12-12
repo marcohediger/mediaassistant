@@ -79,7 +79,7 @@ Compare duplicates with thumbnails, metadata, and quality scores at a glance. Ke
 ### Tools — Trash, Inventory Check, Tag Cleanup
 ![Tools](docs/screenshots/tools.png)
 
-Restore files from the trash, check that every copy is still there and unchanged, and remove or merge keywords across sidecars and Immich.
+Restore files from the trash, check that every copy is still there and unchanged, remove or merge keywords across sidecars and Immich, and clean up an old picture archive that is already in Immich.
 
 ### Authentication — SSO Login
 Secure access via OIDC/OAuth2. Works with Authentik, Keycloak, Authelia, or any compatible provider — one click to sign in.
@@ -271,6 +271,45 @@ locked folder are invisible to the API, so a tag only they carry looks empty.
 A parent goes only after its children, tags younger than an hour are left
 alone, and each tag is counted again right before it is deleted.
 
+## Old Archive
+
+Once an old picture folder has gone through MediaAssistant into Immich, its
+originals still take up space on the NAS. **Tools → Clean up old archive**
+compares such a folder with Immich and deletes what Immich holds with exactly
+the same content — read on the NAS itself, not over the network.
+
+Mount the folder into the container as `/archive`, writable:
+
+```yaml
+    volumes:
+      - /volume1/path/to/old/archive:/archive
+```
+
+- **Check** reads every picture and video below the chosen folder and computes
+  its SHA-1, the checksum Immich keeps of every original, then asks Immich
+  (`bulk-upload-check`) whether the account holds that content. The result per
+  file: *in Immich*, *only in Immich's trash*, *not in Immich*, *not readable*.
+  The name does not matter: two different pictures called `IMG_0001.JPG` are
+  never confused, a copy under another name is found. Other files, empty and
+  system files, links, Synology folders (`@eaDir`, `#recycle`, …) and folders
+  MediaAssistant works in (marked `.mediaassistant`) are left out. A file
+  checked before and unchanged (size, modification time) is not read again.
+- **Delete** removes only the files *in Immich*, in packages of 500. Right
+  before each package every file must still be the one that was read, and
+  Immich is asked again — a file gone from Immich or only in its trash stays.
+  Synology thumbnails of a deleted file go with it; folders left empty are
+  removed on request. Every file is in the file-operations ledger and the
+  system log. Deleting is permanent: a container bypasses the Synology
+  recycle bin, so there should be a backup of Immich.
+
+This works because MediaAssistant uploads the files unchanged in sidecar mode
+(tags and description go into a `.xmp` or through the API). In direct mode it
+writes into the file before uploading, so the original has another checksum
+and is reported *not in Immich* — it stays.
+
+Checking and deleting start only on the page, behind the login. The
+diagnostics API reports the summary and nothing else.
+
 ## Diagnostics API
 
 A read-only JSON endpoint for looking into a running instance without shell
@@ -289,7 +328,8 @@ reaches the token check.
 
 The report covers the version, pipeline state, every module's health, the
 settings, job counts, the Immich and AI connectivity probes, the inbox
-directories, and the most recent log entries.
+directories, the most recent log entries, and the summary of the old-archive
+check.
 
 Nothing can be changed through it, and no secret is ever returned — an API key
 or password shows up only as `set`, `unset`, or `undecryptable`. Without a

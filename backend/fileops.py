@@ -1390,6 +1390,118 @@ async def discard(job, target, *, actor: str, reason: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Public API: files of an old archive (archive_check.py), owned by no job
+# ---------------------------------------------------------------------------
+
+# The name these operations go by in the ledger and the system log.
+ARCHIVE_REF = _JobRef(None, "Alte Ablage", None)
+# Synology keeps the thumbnails of a file in @eaDir/<file name>/ beside it.
+SYNOLOGY_THUMBS = "@eaDir"
+
+
+def _remove_unchanged_blocking(path: str, size: int, mtime_ns: int) -> str | None:
+    """Remove the file if it is still the one that was read (size and
+    modification time); returns its Synology thumbnail folder, removed along."""
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise _SourceChanged("keine reguläre Datei mehr — nicht gelöscht")
+    if st.st_size != size or st.st_mtime_ns != mtime_ns:
+        raise _SourceChanged("seit der Prüfung geändert (Grösse oder Änderungszeit) — nicht gelöscht")
+    os.remove(path)
+    _fsync_dir(os.path.dirname(path))
+    thumbs = os.path.join(os.path.dirname(path), SYNOLOGY_THUMBS, os.path.basename(path))
+    if os.path.isdir(thumbs) and not os.path.islink(thumbs):
+        shutil.rmtree(thumbs, ignore_errors=True)
+        return thumbs
+    return None
+
+
+async def remove_archive_file(path: str, *, size: int, mtime_ns: int, sha1: str, asset_id: str,
+                              actor: str, reason: str) -> int:
+    """Remove a file of an old archive for good, because Immich holds its content.
+
+    The caller has just asked Immich for the checksum (archive_check.py):
+    asset `asset_id` holds the content and is not in Immich's trash — the
+    rule everywhere here, a copy goes only while another, just verified one
+    of the same content exists. Refused for a file in a folder MediaAssistant
+    works in (inbox, library, its data) or one the register knows. Removed
+    only while it is still the file that was read. Ledger row (op purge,
+    kind archive) and system log before and after.
+    """
+    name = os.path.basename(path)
+    problem = None
+    managed = await storage.managed(path)
+    if managed is not None:
+        problem = f"liegt in einem Ordner von MediaAssistant ({managed})"
+    else:
+        async with async_session() as session:
+            row = await _present_at(session, _norm(path))
+            if row is not None:
+                problem = f"Exemplar von {await _owner_label(session, row.job_id)}"
+    if problem:
+        await _refused(ARCHIVE_REF, "purge", actor, "archive", path, None, problem, reason)
+        await log_warning(LOG_SOURCE, f"{ARCHIVE_REF.debug_key} Löschen verweigert: {name}", f"{path}: {problem}")
+        raise FileOpRefused(problem)
+    op_id, detail = await _begin(ARCHIVE_REF, op="purge", actor=actor, src_kind="archive", src=path,
+                                 size=size, reason=reason,
+                                 detail={"sha1": sha1, "immich_asset": asset_id, "mtime_ns": mtime_ns})
+    await log_info(LOG_SOURCE, f"{ARCHIVE_REF.debug_key} Wird endgültig gelöscht: {name}",
+                   f"#{op_id} {path} ({reason})")
+    try:
+        thumbs = await asyncio.to_thread(_remove_unchanged_blocking, path, size, mtime_ns)
+    except Exception as exc:
+        error = _describe(exc)
+        await _fail(op_id, error)
+        await log_warning(LOG_SOURCE, f"{ARCHIVE_REF.debug_key} Endgültig löschen fehlgeschlagen: {name}",
+                          f"#{op_id} {path}: {error}")
+        raise FileOpFailed(error, op_id) from exc
+    async with async_session() as session:
+        await _finish(session, op_id, "done", detail=dict(detail, thumbnails=thumbs) if thumbs else detail)
+        await session.commit()
+    await log_info(LOG_SOURCE, f"{ARCHIVE_REF.debug_key} Endgültig gelöscht: {name}",
+                   f"#{op_id} {path}" + ("; Synology-Vorschaubilder entfernt" if thumbs else ""))
+    return op_id
+
+
+def _only_empty_thumbs(entries: list[str], path: str) -> bool:
+    return entries == [SYNOLOGY_THUMBS] and not os.listdir(os.path.join(path, SYNOLOGY_THUMBS))
+
+
+def _remove_empty_dirs_blocking(dirs, stop_at: str) -> list[str]:
+    """Remove each folder that holds nothing (or only an empty @eaDir) and
+    then its parents the same way, up to but not including `stop_at`."""
+    top = _norm(stop_at)
+    removed = []
+    for start in sorted({_norm(d) for d in dirs}, key=len, reverse=True):
+        path = start
+        while path != top and path.startswith(top + os.sep):
+            try:
+                if os.path.islink(path) or not os.path.isdir(path):
+                    break
+                entries = os.listdir(path)
+                if entries and not _only_empty_thumbs(entries, path):
+                    break
+                if entries:
+                    os.rmdir(os.path.join(path, SYNOLOGY_THUMBS))
+                os.rmdir(path)
+            except OSError:
+                break
+            removed.append(path)
+            path = os.path.dirname(path)
+    return removed
+
+
+async def remove_empty_archive_dirs(dirs, *, stop_at: str, actor: str) -> list[str]:
+    """Folders of an old archive that deleting its files left empty; logged
+    each. Folders hold no content, so there is no ledger row."""
+    removed = await asyncio.to_thread(_remove_empty_dirs_blocking, list(dirs), stop_at)
+    for path in removed:
+        await log_info(LOG_SOURCE, f"{ARCHIVE_REF.debug_key} Leeren Ordner entfernt: {os.path.basename(path)}",
+                       f"{path} ({actor})")
+    return removed
+
+
+# ---------------------------------------------------------------------------
 # Public API: queries and references
 # ---------------------------------------------------------------------------
 

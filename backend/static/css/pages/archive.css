@@ -1,0 +1,36 @@
+/* Page "Alte Ablage" (tools_archive.html). Tokens only, see docs/DESIGN.md. */
+
+.ar-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem; }
+.ar-crumbs [aria-current="page"] { color: var(--text); font-weight: 600; }
+.ar-crumb-sep { display: inline-flex; color: var(--text-muted); }
+
+.ar-folder-list {
+    list-style: none; margin: 0; padding: 0;
+    display: grid; gap: 0.35rem; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+    max-height: 22rem; overflow-y: auto;
+}
+.ar-folder {
+    display: flex; align-items: center; gap: 0.5rem; width: 100%; min-width: 0;
+    padding: 0.5rem 0.7rem; font: inherit; text-align: left; color: var(--text);
+    background: var(--bg-card); border: 1px solid var(--ui-card-border); border-radius: var(--ui-radius);
+    cursor: pointer; transition: border-color 0.15s, background 0.15s;
+}
+.ar-folder:hover { border-color: var(--ui-border-strong); background: var(--ui-hover); }
+.ar-folder:focus-visible { outline: none; box-shadow: var(--ui-focus-ring); }
+.ar-folder > .ui-i { flex: none; color: var(--text-muted); }
+.ar-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-folder.is-managed { color: var(--text-muted); }
+
+.ar-note { margin: 0; font-size: var(--ui-fs-sm); }
+.ar-run-line { margin: 0; font-size: var(--ui-fs-sm); overflow-wrap: anywhere; }
+.ar-compose { margin: 0.5rem 0 0; padding: 0.6rem 0.8rem; border-radius: var(--ui-radius); background: var(--ui-hover); overflow-x: auto; }
+
+button.ui-stat { font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+button.ui-stat:hover { border-color: var(--ui-border-strong); }
+button.ui-stat:focus-visible { outline: none; box-shadow: var(--ui-focus-ring); }
+
+.ar-delete { border-top: 1px solid var(--ui-card-border); }
+.ar-delete-title { margin: 0 0 0.2rem; font-size: var(--ui-fs-md); font-weight: 600; }
+
+.ar-table .ar-c-file { min-width: 14rem; font-weight: 400; }
+.ar-file-note { display: block; margin-top: 0.2rem; font-size: var(--ui-fs-xs); color: var(--text-muted); }

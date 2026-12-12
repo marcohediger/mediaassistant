@@ -106,6 +106,17 @@ async def _roots(*, active_only: bool) -> dict[str, str]:
     return {root: kind for root, kind in found.items() if _checked(root)}
 
 
+async def managed(path: str) -> str | None:
+    """The folder MediaAssistant works in — an inbox, a library base path,
+    its data folder — that `path` lies in or that lies inside `path`; None
+    for a folder it does not manage (an old archive, archive_check.py)."""
+    path = norm(path)
+    for root in [*await _roots(active_only=False), _DB_DIR]:
+        if _inside(path, root) or _inside(root, path):
+            return root
+    return None
+
+
 def _root_of(path: str, roots: dict[str, str]) -> str | None:
     """The innermost root that holds path."""
     path = norm(path)

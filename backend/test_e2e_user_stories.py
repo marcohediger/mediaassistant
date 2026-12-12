@@ -38,6 +38,7 @@ Stories:
   US-40: Knöpfe im Hintergrund: Antwort sofort, eine Aktion nach der anderen, doppelter Klick abgelehnt
   US-41: Videos ohne Schreibzugriff (.mts, .wmv, .webm, .m2ts) → eingelesen, KI-Bilder, Tags in Immich bzw. Sidecar
   US-42: Zwei Spender teilen eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job liegen
+  US-43: Alte Ablage: Original eines Bilds in Immich erkannt und gelöscht, die anderen bleiben
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -3481,6 +3482,81 @@ async def test_us42_shared_donor_file():
           f"reset={ok} {back.status} {back.target_path} {back.error_message!r} {res.summary()}")
 
 
+async def test_us43_old_archive():
+    """US-43: an old picture archive was taken into Immich through the
+    pipeline; the originals still fill the NAS (live 2026-12-12: the Windows
+    tool MA-InImmich read them over the network at 12 MB/s). The page "Alte
+    Ablage" reads them on the NAS and deletes what Immich holds with exactly
+    the same content. Sidecar mode uploads the file unchanged, so its original
+    is found; direct mode writes into the file before the upload, so its
+    original is not found and stays — the safe side."""
+    print("\n-- US-43: Alte Ablage: was schon in Immich ist --")
+    import archive_check
+    from database import async_session
+    from models import ArchiveFile, MaintenanceResult
+    from sqlalchemy import delete, select
+    from test_support.invariants import check_no_file_lost
+    root = archive_check.ARCHIVE_ROOT
+    created_root = not os.path.isdir(root)
+    name = f"__e2e_us43_{TS}"
+    archive = f"{root}/{name}"
+    async with async_session() as s:
+        saved = [(r.key, r.task, r.started_at, r.finished_at, r.error, r.result) for r in (await s.execute(
+            select(MaintenanceResult).where(MaintenanceResult.task == "archive"))).scalars().all()]
+    try:
+        sidecar_set = await e2e_set("us43s", target_mode="immich", write_mode="sidecar")
+        direct_set = await e2e_set("us43d", target_mode="immich", write_mode="direct")
+        os.makedirs(f"{archive}/2019/Ferien", exist_ok=True)
+        originals, jobs = {}, {}
+        for key, set_id in (("sidecar", sidecar_set), ("direct", direct_set)):
+            path = f"{INBOX}/__e2e_us43_{key}_{TS}.jpg"
+            make_unique_jpg(path)
+            add_gps(path)
+            CLEANUP_FILES.append(path)
+            originals[key] = f"{archive}/2019/Ferien/IMG_{key}.jpg"
+            shutil.copy2(path, originals[key])  # the old archive keeps the original
+            jobs[key] = await get_job(await create_and_run_job(os.path.basename(path), path, use_immich=True,
+                                                               set_id=set_id))
+            if jobs[key].immich_asset_id:
+                CLEANUP_ASSETS.append(jobs[key].immich_asset_id)
+        originals["never"] = f"{archive}/2019/Ferien/IMG_nie_eingelesen.jpg"
+        make_unique_jpg(originals["never"])
+        check("US43-01 Vorbereitung: beide Bilder in Immich",
+              all(j.status == "done" and j.immich_asset_id for j in jobs.values()),
+              f"{[(j.status, j.immich_asset_id) for j in jobs.values()]}")
+
+        status, msg = await ma_form("/tools/ablage/check", {"folder": name, "account": "0"})
+        res = (await archive_check.last_results()).get("check") or {}
+        counts = {k: v["files"] for k, v in (res.get("counts") or {}).items()}
+        check("US43-02 Prüfen: das Original aus dem Sidecar-Modus ist in Immich, die anderen nicht",
+              msg.get("msg") == "check_done" and counts == {"in_immich": 1, "missing": 2}, f"{msg} {counts}")
+        async with async_session() as s:
+            row = (await s.execute(select(ArchiveFile).where(ArchiveFile.path == originals["sidecar"]))).scalar()
+        check("US43-03 … mit dem Asset des Jobs", row is not None and row.asset_id == jobs["sidecar"].immich_asset_id)
+
+        status, msg = await ma_form("/tools/ablage/delete", {"folder": name, "account": "0", "expected": "1",
+                                                             "prune": "1"})
+        check("US43-04 Löschen: eine Datei gelöscht", msg.get("msg") == "delete_done" and msg.get("deleted") == "1",
+              str(msg))
+        check("US43-05 Original aus dem Sidecar-Modus weg, die anderen bleiben",
+              not os.path.exists(originals["sidecar"]) and os.path.exists(originals["direct"])
+              and os.path.exists(originals["never"]))
+        check("US43-06 Bild in Immich unverändert", await asset_exists(jobs["sidecar"].immich_asset_id))
+        res = await check_no_file_lost([jobs["sidecar"].id])
+        check("US43-07 Invariante: keine Datei des Jobs verloren", res.ok, res.summary())
+    finally:
+        async with async_session() as s:
+            await s.execute(delete(ArchiveFile).where(ArchiveFile.path.like(f"{archive}/%")))
+            await s.execute(delete(MaintenanceResult).where(MaintenanceResult.task == "archive"))
+            for key, task, started, finished, error, result in saved:
+                s.add(MaintenanceResult(key=key, task=task, started_at=started, finished_at=finished,
+                                        error=error, result=result))
+            await s.commit()
+        shutil.rmtree(archive, ignore_errors=True)
+        if created_root and os.path.isdir(root) and not os.listdir(root):
+            os.rmdir(root)
+
+
 async def _last_log_id():
     from database import async_session
     from models import SystemLog
@@ -4023,6 +4099,7 @@ async def main():
         test_us40_buttons_in_background,
         test_us41_unwritable_videos,
         test_us42_shared_donor_file,
+        test_us43_old_archive,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

@@ -45,6 +45,15 @@
             </span>
             {{ icon('chevron-right') }}
         </a>
+        {# Old archive (routers/archive.py): what Immich already holds #}
+        <a class="ui-card" href="/tools/ablage">
+            <span class="ui-icon-tile is-success">{{ icon('archive', 18) }}</span>
+            <span class="tools-safety-text">
+                <span class="tools-safety-title">{{ t.archive.title }}</span>
+                <span class="tools-safety-desc">{{ t.archive.tools_desc }}</span>
+            </span>
+            {{ icon('chevron-right') }}
+        </a>
     </div>
 </section>
 

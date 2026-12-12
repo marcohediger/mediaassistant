@@ -429,6 +429,30 @@ class MaintenanceResult(Base):
     result = Column(JSON)  # lists cut to routers.api.RESULT_ENTRIES, "<name>_total" beside
 
 
+class ArchiveFile(Base):
+    """A picture or video of an old archive and whether Immich holds its
+    content (archive_check.py). One row per path; a new check of a folder
+    replaces the rows below it and reuses the checksum of a file whose size
+    and modification time did not change."""
+    __tablename__ = "archive_files"
+    __table_args__ = (
+        Index("idx_archive_files_finding", "finding", "path"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    path = Column(Text, nullable=False, unique=True)
+    size = Column(Integer, nullable=False)
+    mtime_ns = Column(Integer, nullable=False)
+    sha1 = Column(Text)  # base64, as Immich keeps it; NULL when the file could not be read
+    # in_immich / trashed (only in Immich's trash) / missing / unreadable / deleted
+    finding = Column(Text, nullable=False)
+    asset_id = Column(Text)
+    account = Column(Integer, nullable=False, default=0)  # immich_users.id, 0 = the key in Settings
+    note = Column(Text)  # why a file was not read or not deleted
+    checked_at = Column(DateTime)
+    deleted_at = Column(DateTime)
+
+
 # Executed at startup (database._migrate_module_runs), like FILE_OPS_GUARDS.
 MODULE_RUNS_GUARDS = [
     "CREATE TRIGGER IF NOT EXISTS trg_module_runs_no_delete BEFORE DELETE ON module_runs "

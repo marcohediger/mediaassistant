@@ -422,7 +422,19 @@ async def diagnostics(request: Request):
         "maintenance": _maintenance(),
         "task_results": task_results,
         "job_list": job_list,
+        # Old archive (archive_check.py): read only — checking and deleting
+        # start on the page, behind the login; the stored results with
+        # their folders are behind ?task=archive.
+        "archive": await _archive(),
     })
+
+
+async def _archive() -> dict | None:
+    import archive_check
+    try:
+        return await archive_check.summary()
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _maintenance() -> dict:
