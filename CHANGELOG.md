@@ -1,5 +1,64 @@
 # Changelog
 
+## v3.11.3 — 2026-12-13
+
+### Fix: Wächter meldete falsche Hänger, solange die Datenbank wartet
+
+Live am 2026-12-13 zwischen 19:00 und 19:20, während die Synology Daten
+kopierte: sechs Meldungen „App hing“ mit 115, 117, 295, 378, 342 und 94 s,
+fast alle „kein Abzug geschrieben“. Die Dauern entsprechen den Abständen
+zwischen den Meldungen. Der Wächter schrieb seine Meldung selbst ins
+Systemlog und wartete dabei, bis die Datenbank den Schreibzugriff annahm. Bei
+überlasteten Platten dauerte das Minuten, und genau diese Wartezeit hielt er
+danach für den nächsten Hänger. Den Abzug hatte er für die Dauer der Meldung
+abgeschaltet, daher „kein Abzug“. Auf Dev nachgestellt: ein echter Hänger von
+1,5 s, danach eine Kette von „App hing 3 s“, je so lang wie das Schreiben der
+vorigen Meldung. Die Event-Loop selbst lief dabei.
+
+Jetzt läuft die Meldung als eigene Aufgabe, der Herzschlag des Wächters wartet
+nie auf die Datenbank. Gemeldet wird nur, wenn die Loop wirklich steht.
+
+### Diagnose: lesbarer Abzug, wenn die App hängt
+
+Live am 2026-12-12 hing die App dreimal (67, 134 und 93 s), während das NAS
+überlastet war. Der Wächter der Event-Loop (seit 3.8.6) hatte jedes Mal die
+Stacks aller Threads ins Systemlog geschrieben, die Ursache liess sich daraus
+trotzdem nicht ablesen:
+
+- Der Abzug begann mit einem Dutzend wartender Datenbank-Threads, die
+  Diagnose-API zeigte nur die ersten 600 Zeichen davon.
+- Welcher Thread die Event-Loop war, stand nirgends.
+- Beim zweiten Hänger fehlte der Abzug ganz: Der Wächter schaltete ihn ab,
+  während er den ersten meldete, und genau dann hing die Loop wieder.
+
+Jetzt:
+- Die Abzugsdatei nennt in ihrer ersten Zeile den Thread der Event-Loop, auch
+  für einen Abzug, der erst nach einem Neustart gemeldet wird.
+- Die Meldung zeigt zuerst die Stellen, an denen dieser Thread stand
+  (innerste zuerst), dann andere Threads, die arbeiten. Wartende Threads
+  werden nur gezählt. Der rohe Abzug folgt, soweit Platz ist.
+- Der Abzug bleibt scharf, während ein Hänger gemeldet wird. Die Meldung läuft
+  als eigene Aufgabe, so zählt auch eine Datenbank, die auf ihre Platten
+  wartet, nicht selbst als Hänger.
+- Die Diagnose-API liefert mit `?detail=<Zeichen>` (bis 8000) längere Details,
+  z. B. `?job=App%20hing&detail=8000`.
+
+Die Ursache der Hänger ist damit noch nicht behoben. Der nächste Hänger nennt
+die Stelle (KNOWN_RISKS S-13).
+
+### Aufgeräumt: `pipeline.retry_job` entfernt
+
+Es setzte einen Job zurück und startete die Pipeline selbst, gegen die Regel,
+dass nur der Worker sie startet. Ausserhalb der Tests rief es niemand mehr
+auf; der Retry-Knopf nimmt `reset_job_for_retry`. Die beiden Race-Tests in
+`test_duplicate_fix.py` prüfen jetzt genau diesen Weg.
+
+### Test
+
+`test_loop_watchdog.py`: vier neue Teile (W4–W7). Vor der Korrektur waren 6
+Prüfungen rot, darunter der fehlende zweite Abzug und die falschen Hänger
+während einer langsamen Meldung, beide wie auf Live.
+
 ## v3.11.2 — 2026-12-13
 
 ### Fix: „bereits eine Operation offen“ nach einer blockierten Datenbank

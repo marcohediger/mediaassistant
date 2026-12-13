@@ -30,7 +30,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 |---|---|---|
 | `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-43 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
 | `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen (auch am gebauten Image) | — |
-| `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`retry_job`, zirkuläre Duplikate (Abschnitt 13) | — |
+| `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
 | `test_testplan_final.py` | API/UI-Smoke-Tests zu den Abschnitten 1–12 | — |
 | `test_ai_backends.py` | KI-Loadbalancer | — |
@@ -188,7 +188,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 - **IA07-20:** MP4: Tags korrekt in Video geschrieben
 - **IA07-21:** Modul deaktiviert / keine Tags → `status: skipped, reason: no tags to write`
 - **IA07-22:** Sidecar-Schreiben ohne pre-delete (Workaround entfernt) — die Race, die den pre-delete nötig machte, ist via atomic claim in `run_pipeline` verhindert (siehe Sektion 13)
-- **IA07-23:** Bei einem Retry, der IA-07 erneut ausführen muss, ist ein leftover `.xmp` aus einem früheren Crash kein Problem mehr — `retry_job` löscht den entsprechenden step_result-Eintrag, neuer IA-07 schreibt frisch (kein leftover bei normalen Retries, da `retry_job` bei IA-07-Erfolg den Eintrag in step_result behält und IA-07 daher beim Retry komplett übersprungen wird)
+- **IA07-23:** Bei einem Retry, der IA-07 erneut ausführen muss, ist ein leftover `.xmp` aus einem früheren Crash kein Problem mehr — der Retry (`reset_job_for_retry`) löscht den entsprechenden step_result-Eintrag, neuer IA-07 schreibt frisch (kein leftover bei normalen Retries, da der Retry bei IA-07-Erfolg den Eintrag in step_result behält und IA-07 daher beim Retry komplett übersprungen wird)
 
 ### IA-08: Sortierung
 - **IA08-01:** Statische Regeln werden immer zuerst ausgewertet
@@ -253,9 +253,9 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 - **PE-12:** **Atomic Claim**: 10 parallele `run_pipeline(same_id)`-Aufrufe → 9 brechen mit Log-Eintrag `already claimed by another caller — skipping` ab
 - **PE-13:** **Atomic Claim**: `run_pipeline` auf Job mit Status `done`/`processing`/`error` → No-op, keine Status-Änderung
 - **PE-14:** **Startup-Resume**: Resume setzt Status auf `queued` bevor `run_pipeline` aufgerufen wird, damit der atomare Claim greift
-- **PE-15:** **retry_job**: Atomarer Claim `error → processing` (transienter Lock-State während Cleanup), dann `queued` für `run_pipeline`
-- **PE-16:** **retry_job**: 5 parallele `retry_job(same_id)`-Aufrufe → exakt 1× True, 4× False (Doppelklick-/Multi-Tab-Schutz)
-- **PE-17:** **retry_job**: `retry_job` parallel zu Worker-`run_pipeline` → kein stale step_result, IA-01 wird tatsächlich frisch ausgeführt
+- **PE-15:** **Retry** (`reset_job_for_retry`): Atomarer Claim `error → processing` (transienter Lock-State während Cleanup), dann `queued` für den Worker
+- **PE-16:** **Retry**: 5 parallele `reset_job_for_retry(same_id)`-Aufrufe → exakt 1× True, 4× False (Doppelklick-/Multi-Tab-Schutz)
+- **PE-17:** **Retry** parallel zu Worker-`run_pipeline` → genau ein Lauf, kein stale step_result, IA-01 wird tatsächlich frisch ausgeführt
 
 ## 3. Web Interface
 
@@ -794,7 +794,7 @@ Die Werkzeuge im Register „Werkzeuge“ (`/tools`) und ihre Tests:
 
 ## 13. Race-Condition-Tests
 
-> Code-Pfad-Tests gegen die `run_pipeline`/`retry_job`-Race-
+> Code-Pfad-Tests gegen die `run_pipeline`/Retry-Race-
 > Conditions. Ausführung siehe `TESTRESULTS.md`. Test-Skript:
 > `backend/test_duplicate_fix.py`.
 
@@ -852,25 +852,25 @@ Die Werkzeuge im Register „Werkzeuge“ (`/tools`) und ihre Tests:
 
 **Bedeutung:** Jobs, die bereits abgeschlossen sind, werden niemals versehentlich neu verarbeitet — auch nicht durch falsche API-Calls oder Race-bedingte Doppel-Aufrufe.
 
-#### RACE-07: `retry_job` parallel zu 5× `run_pipeline`
-**Setup:** Job in `error`, dann `asyncio.gather(retry_job(jid), run_pipeline(jid)*5)`.
+#### RACE-07: Retry parallel zu 5× `run_pipeline`
+**Setup:** Job in `error`, dann `asyncio.gather(reset_job_for_retry(jid), run_pipeline(jid)*5)`; steht der Job danach noch auf `queued`, folgt ein `run_pipeline` wie vom Worker. (Bis 3.11.2 über `retry_job`, das Reset und Lauf verband; ausserhalb der Tests rief es niemand mehr auf, es ist entfernt.)
 
 | Assertion | Erwartet |
 | --- | --- |
-| `retry_job` returned `True` | 1× True |
-| 5× `run_pipeline` returned `None` (alle blockiert) | 5× None |
-| IA-01 wurde frisch ausgeführt (kein stale `reason: stale`) | reason startswith "ExifTool" |
-| `system_logs`-Einträge ≤ 2 (kein Doppel-Processing) | ≤ 2 |
+| Retry angenommen | True |
+| keine Ausnahme in den parallelen Aufrufen | — |
+| IA-01 wurde frisch ausgeführt (kein stale `reason: stale`) | reason enthält "ExifTool" |
+| genau ein Lauf (1 Fehler in IA-01, ≤ 1 „processed“, ≤ 1 Verschieben nach `reprocess/`) | ✓ |
 
-**Beweis für den Fix-Wert:** Vor dem -Fix konnte `retry_job` zwischen seinen zwei Commits einen Worker reinrutschen lassen, der mit dem alten `step_result` (`{IA-01: {status: error, reason: stale}}`) gestartet ist und IA-01 übersprungen hat.
+**Beweis für den Fix-Wert:** Vor v2.28.3 konnte ein Worker zwischen den zwei Commits des Retry reinrutschen, der mit dem alten `step_result` (`{IA-01: {status: error, reason: stale}}`) gestartet ist und IA-01 übersprungen hat.
 
-#### RACE-08: 5 parallele `retry_job`-Aufrufe (Doppelklick-Schutz)
-**Setup:** Job in `error`, dann `asyncio.gather(*[retry_job(jid) for _ in range(5)])`.
+#### RACE-08: 5 parallele Retries (Doppelklick-Schutz)
+**Setup:** Job in `error`, dann `asyncio.gather(*[reset_job_for_retry(jid) for _ in range(5)])`.
 
 | Assertion | Erwartet |
 | --- | --- |
-| `retry_job` returned True genau 1× | 1 |
-| `retry_job` returned False 4× | 4 |
+| Retry angenommen genau 1× | 1 |
+| Retry abgelehnt 4× | 4 |
 
 **Bedeutung:** Schutz gegen Doppelklick im UI, mehrere Browser-Tabs, oder API-Spam. Nur der erste Aufrufer flippt den Status atomar von `error` zu `processing`.
 
@@ -912,7 +912,7 @@ Duplikat-Ordner verschoben. Die Qualitäts-Auswahl passiert im UI
 > — Retry/Reprocess-Lifecycle gegen echtes Immich (sidecar+direct,
 > immich+file-storage, error+warning, missing-file)
 > - [`backend/test_duplicate_fix.py`](backend/test_duplicate_fix.py)
-> — Duplikat-Fix #38 + Race-Conditions für `run_pipeline`/`retry_job`
+> — Duplikat-Fix #38 + Race-Conditions für `run_pipeline`/`reset_job_for_retry`
 > - [`backend/test_immich_dedup.py`](backend/test_immich_dedup.py)
 > — Duplikat-Auflösung gegen echtes Immich (D6 … D14)
 > - [`backend/test_sets_e2e.py`](backend/test_sets_e2e.py)
@@ -1075,8 +1075,8 @@ Neustart der App mit Jobs in `status='processing'` (z.B. nach Crash).
 |---|---|---|---|
 | N7.1 | 10 Dateien gleichzeitig im Inbox | alle 10 verarbeitet, kein Duplicate-Job, kein Lost-File | ✅ `test_testplan_final.py` Sektion 12 (Stress 10 parallel) |
 | N7.2 | derselbe Job von 5 Pipeline-Aufrufern parallel | atomic claim: 1 läuft, 4 returnen None | ✅ `test_duplicate_fix.py` Test 5 (10 callers) |
-| N7.3 | retry_job + 5 parallele run_pipeline auf demselben Job | nur retry's pipeline läuft, 5 blocked | ✅ `test_duplicate_fix.py` Test 7 |
-| N7.4 | 5 parallele retry_job auf demselben Job | exakt 1 succeeded, 4 returnen False | ✅ `test_duplicate_fix.py` Test 8 |
+| N7.3 | Retry (`reset_job_for_retry`) + 5 parallele run_pipeline auf demselben Job | genau ein Lauf | ✅ `test_duplicate_fix.py` Test 7 |
+| N7.4 | 5 parallele Retries auf demselben Job | exakt 1 angenommen, 4 abgelehnt | ✅ `test_duplicate_fix.py` Test 8 |
 | N7.5 | run_pipeline auf done/processing-Job (Idempotenz-Check) | no-op | ✅ `test_duplicate_fix.py` Test 6 |
 | N7.6 | ~~Bulk-Retry-All triggert 30+ parallele Pipeline-Tasks~~ | entfällt: Retry-All reiht nur ein, gleichzeitig laufen höchstens `resources.max_jobs()` Jobs | — |
 | N7.7 | Ausführung nach Abhängigkeiten: IA-03 neben IA-04, Betriebsmittel-Grenzen, kein Modul läuft doppelt | Grenzen eingehalten, kein doppelter Lauf | ✅ US-18, US-19, US-20, `test_executor.py` |
@@ -1108,7 +1108,7 @@ Eingangs-Status: `status='error'` ODER `status='done' + error_message='Warnungen
 
 ### Test-Matrix: Retry-All Bulk (Entry 5) und CSV-Retry (Entry 6)
 
-`reset_job_for_retry` direkt, ohne `retry_job`-Wrapper. Selbe Logik, nur sequenziell für viele Jobs.
+`reset_job_for_retry`, wie der Retry-Knopf. Selbe Logik, nur sequenziell für viele Jobs.
 
 | # | Szenario | Test-Status |
 |---|---|---|

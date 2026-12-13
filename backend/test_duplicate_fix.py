@@ -314,7 +314,7 @@ async def test_non_duplicate_continues():
 
 
 # ─────────────────────────────────────────────
-# Race-condition tests for v2.28.2 (atomic claim in run_pipeline / retry_job)
+# Race-condition tests for v2.28.2 (atomic claim in run_pipeline / reset_job_for_retry)
 # ─────────────────────────────────────────────
 
 async def _cleanup_keys(prefix: str):
@@ -425,10 +425,11 @@ async def test_run_pipeline_skips_non_queued_job():
 
 
 async def test_retry_job_blocks_parallel_run_pipeline():
-    """retry_job() concurrently with multiple run_pipeline() → only retry's pipeline runs."""
-    print("\n🧪 Test 7: retry_job + parallel run_pipeline race")
+    """The retry button (reset_job_for_retry) concurrently with several
+    run_pipeline() calls (the worker) → the job runs exactly once."""
+    print("\n🧪 Test 7: Retry + parallel run_pipeline race")
 
-    from pipeline import retry_job, run_pipeline
+    from pipeline import reset_job_for_retry, run_pipeline
     from models import SystemLog
     from sqlalchemy import select
 
@@ -462,7 +463,7 @@ async def test_retry_job_blocks_parallel_run_pipeline():
         jid = j.id
 
     results = await asyncio.gather(
-        retry_job(jid),
+        reset_job_for_retry(jid),
         run_pipeline(jid),
         run_pipeline(jid),
         run_pipeline(jid),
@@ -470,11 +471,14 @@ async def test_retry_job_blocks_parallel_run_pipeline():
         run_pipeline(jid),
         return_exceptions=True,
     )
-    n_true = sum(1 for r in results if r is True)
-    n_none = sum(1 for r in results if r is None)
-    report("retry_job returned True exactly once", n_true == 1, f"true={n_true}")
-    report("5 parallel run_pipeline returned None (blocked)", n_none == 5,
-           f"none={n_none}")
+    report("Retry accepted", results[0] is True, f"{results[0]!r}")
+    report("no exception in the parallel calls", not [r for r in results if isinstance(r, BaseException)],
+           f"{[r for r in results if isinstance(r, BaseException)]}")
+    async with async_session() as s:
+        still_queued = (await s.get(Job, jid)).status == "queued"
+    if still_queued:
+        # None of the parallel calls came after the reset: the worker's turn.
+        await run_pipeline(jid)
 
     async with async_session() as s:
         j = await s.get(Job, jid)
@@ -512,10 +516,11 @@ async def test_retry_job_blocks_parallel_run_pipeline():
 
 
 async def test_parallel_retry_job_calls():
-    """5 parallel retry_job() for the same errored job → exactly 1 succeeds."""
-    print("\n🧪 Test 8: 5 parallel retry_job() calls")
+    """5 parallel retries (reset_job_for_retry) of the same errored job →
+    exactly 1 is accepted."""
+    print("\n🧪 Test 8: 5 parallel retries")
 
-    from pipeline import retry_job
+    from pipeline import reset_job_for_retry
 
     await _cleanup_keys("RACE-D-")
 
@@ -541,12 +546,12 @@ async def test_parallel_retry_job_calls():
         await s.commit()
         jid = j.id
 
-    results = await asyncio.gather(*[retry_job(jid) for _ in range(5)],
+    results = await asyncio.gather(*[reset_job_for_retry(jid) for _ in range(5)],
                                     return_exceptions=True)
     n_true = sum(1 for r in results if r is True)
     n_false = sum(1 for r in results if r is False)
-    report("exactly 1 retry_job succeeded", n_true == 1, f"true={n_true}")
-    report("4 retry_job returned False", n_false == 4, f"false={n_false}")
+    report("exactly 1 retry accepted", n_true == 1, f"true={n_true}")
+    report("4 retries refused", n_false == 4, f"false={n_false}")
     await _cleanup_keys("RACE-D-")
     try:
         os.remove(race_file)

@@ -569,7 +569,6 @@ Ordner-Tags und -Alben eines Jobs: `folder_path.folder_options` /
 |---|---|---|
 | `run_pipeline` | `async (job_id: int)` | Pipeline für einen Job (atomarer Claim `queued → processing`). Aufgerufen nur vom Worker. |
 | `reset_job_for_retry` | `async (job_id, *, actor="user:retry") -> bool` | Job für einen neuen Lauf vorbereiten (eigene Datei suchen, nach `reprocess/`, `queued`); ruft `run_pipeline` nicht. Für Retry-Knopf, Retry-All und CSV-Retry. |
-| `retry_job` | `async (job_id)` | Reset + sofort `run_pipeline`. Nur noch in Tests aufgerufen. |
 | `park_job` | `async (session, job, reason, rerun)` | Dienst fehlt (Auto-Pause): Job zurück in die Warteschlange, fertige Läufe bleiben. |
 | `active_runs` | `() -> dict` | Was in diesem Prozess gerade läuft (Job, Modul, seit wann). |
 | `_move_to_error` | `async (job, session)` | Datei eines gescheiterten Laufs nach `<Basis-Pfad des Sets>/error/`, mit Sidecar und `.log`. |

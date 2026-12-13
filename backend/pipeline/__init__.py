@@ -144,7 +144,7 @@ async def _run_pipeline(job_id: int):
     from pipeline import executor, registry
     async with async_session() as session:
         # Atomic claim: only one caller can transition queued -> processing.
-        # Prevents the race where multiple entry points (worker, retry_job,
+        # Prevents the race where multiple entry points (worker, the old retry_job,
         # immich_poll, duplicates router) start the same job in parallel,
         # which previously caused IA-07 "already exists" and IA-08
         # "file disappeared" errors when two pipelines wrote/uploaded the
@@ -589,16 +589,3 @@ async def _prepare_retry(session, job_id: int, actor: str, before: str) -> bool:
     return True
 
 
-async def retry_job(job_id: int):
-    """Single-job retry: reset state, then immediately run the pipeline.
-
-    Used by the per-job retry button (instant feedback). Bulk retries via
-    /api/jobs/retry-all-errors should use reset_job_for_retry() directly
-    and let the worker pick the jobs up — otherwise the burst of parallel
-    run_pipeline calls exhausts the DB connection pool.
-    """
-    ok = await reset_job_for_retry(job_id)
-    if not ok:
-        return False
-    await run_pipeline(job_id)
-    return True

@@ -323,7 +323,11 @@ and each one can be switched off without deleting it.
 curl -H "Authorization: Bearer $TOKEN" https://your-host/api/diagnostics
 curl -H "Authorization: Bearer $TOKEN" "https://your-host/api/diagnostics?logs=200&level=ERROR"
 curl -H "Authorization: Bearer $TOKEN" "https://your-host/api/diagnostics?job=MA-2026-12345"
+curl -H "Authorization: Bearer $TOKEN" "https://your-host/api/diagnostics?job=App%20hing&detail=8000"
 ```
+
+Log details are cut to 600 characters; `?detail=<n>` (up to 8000) returns
+more, e.g. the stack dump the app writes when its event loop hangs.
 
 The path is `/api/diagnostics`. Only that prefix is exempt from the login
 middleware — `/diagnostics` is redirected to the login page and never

@@ -135,7 +135,7 @@ async def run_sections():
     from database import async_session
     from models import Job
     from sqlalchemy import select
-    from pipeline import run_pipeline, reset_job_for_retry, retry_job
+    from pipeline import run_pipeline, reset_job_for_retry
     from pipeline.reprocess import prepare_job_for_reprocess
     from test_support.seed import seed_results
     from file_operations import safe_remove, safe_remove_with_log, sha256, resolve_filepath
@@ -144,7 +144,7 @@ async def run_sections():
     ts = TS
 
     # ==================================================================
-    # E1: Doppel-Retry (retry_job 2x schnell hintereinander)
+    # E1: Doppel-Retry (reset_job_for_retry 2x schnell hintereinander)
     # ==================================================================
     print("\n── E1: Doppel-Retry ──")
     async with async_session() as session:

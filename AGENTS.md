@@ -54,7 +54,7 @@ MediaAssistant/
 │   ├── reruns.py               # Aufträge „Neu ausführen": anlegen, Feeder, verfolgen, abbrechen
 │   ├── resources.py            # Betriebsmittel-Grenzen (ai, geo, immich, io, cpu), max_jobs
 │   ├── services.py             # Dienste der Pipeline (KI, Geocoding, Immich, Datenbank): Prüfung, Auto-Pause
-│   ├── loop_watchdog.py        # Hängt die Event-Loop > 60 s: Stacks aller Threads (faulthandler) → data/loop_stalls.log → Systemlog
+│   ├── loop_watchdog.py        # Hängt die Event-Loop > 60 s: Stacks aller Threads (faulthandler) → data/loop_stalls.log → Systemlog, Thread der Loop zuerst
 │   ├── process_stats.py        # Für die Diagnose: CPU und Speicher der letzten Stunde, Anfragen der letzten Minuten, ?profile= (Threads, SQL); Speicher zurückgeben im Leerlauf
 │   ├── user_actions.py         # Knöpfe mit längerer Arbeit: im Hintergrund, eine Aktion nach der anderen, /api/actions, Liste „In Bearbeitung“
 │   ├── storage.py              # Laufwerke der Sets (Eingänge, Basis-Pfade): Markierung .mediaassistant, Prüfung
@@ -67,7 +67,7 @@ MediaAssistant/
 │   ├── immich_client.py        # REST-Client für Immich
 │   ├── system_logger.py        # log_info/warning/error → system_logs Tabelle
 │   ├── pipeline/               # Die 11 Pipeline-Steps + Helpers
-│   │   ├── __init__.py         # run_pipeline, retry_job, reset_job_for_retry
+│   │   ├── __init__.py         # run_pipeline, reset_job_for_retry, park_job
 │   │   ├── registry.py         # DIE Liste der Module: Reihenfolge, Abhängigkeiten, kritisch, Felder
 │   │   ├── executor.py         # führt die Module eines Jobs aus (Pipeline-Lauf und Neu-Ausführen)
 │   │   ├── rerun.py            # Neu ausführen: Vorschau, Kaskade, Vorbereitung eines Jobs
@@ -325,7 +325,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_storage.py` | Fehlendes Laufwerk (`storage.py`): Regeln der Markierung, `fileops` verweigert vor dem Intent, Prüfen markiert nichts als fehlend, Abgleich lässt offen, Watchdog, Parken aus „Review", Retry, Scanner, Pause von Hand, Knopf „neu markieren", Wartung „Verwaiste aufräumen" und „Erledigte Duplikat-Fehler aufräumen" ohne Laufwerk; Teile wählbar | `docker exec mediaassistant-dev python /app/test_storage.py [S1 … S12]` |
 | `backend/test_archive.py` | Alte Ablage (`archive_check.py`) gegen echtes Immich: Ordnerwahl und Ablehnungen (ausserhalb, Link nach draussen, Markierung), Prüfen (in Immich, nur im Papierkorb, nicht da, andere Namen, übersprungene Dateien und Ordner, zweite Prüfung ohne Lesen), Löschen (Anzahl geändert, Immich erneut gefragt, geänderte Datei bleibt, Vorschaubilder und leere Ordner, Protokoll und Systemlog je Datei), Diagnose nur lesend, Abbrechen; Teile wählbar | `docker exec mediaassistant-dev python /app/test_archive.py [P C D G F X]` |
 | `backend/test_idle_load.py` | Last im Leerlauf: Abfragepläne des Dashboards und des Immich-Abrufs (Index statt ganze Job-Tabelle), Abfragen pro Sekunde der laufenden App ohne Arbeit, Diagnose `process` und `?profile=` (nur eine gleichzeitig, ohne Parameter und Job-Namen, Token nötig); Pipeline muss leer sein; Teile wählbar | `docker exec mediaassistant-dev python /app/test_idle_load.py [Q I D]` |
-| `backend/test_loop_watchdog.py` | Wächter der Event-Loop (`loop_watchdog.py`): blockierte Loop → Stacks aller Threads mit der blockierenden Funktion im Systemlog, Abzug eines beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei normaler Loop | `docker exec mediaassistant-dev python /app/test_loop_watchdog.py` |
+| `backend/test_loop_watchdog.py` | Wächter der Event-Loop (`loop_watchdog.py`): blockierte Loop → Stacks aller Threads mit der blockierenden Funktion im Systemlog, Abzug eines beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei normaler Loop; lesbar wie Live es braucht (W4: Thread der Loop zuerst, wartende Threads gezählt), zweiter Hänger während einer Meldung mit eigenem Abzug (W5), ganzer Abzug über die Diagnose mit `?detail=` (W6), eine Meldung, die auf die Datenbank wartet, ist kein Hänger (W7) | `docker exec mediaassistant-dev python /app/test_loop_watchdog.py` |
 
 ### KI für Testläufe: Modell von Live oder externe schnelle KI
 

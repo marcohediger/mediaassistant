@@ -175,6 +175,9 @@ async def diagnostics(request: Request):
             )).all()
         ]
         log_limit = _int_param(request, "logs", 40, 500)
+        # Characters of each log detail; the stack dump of a hang
+        # (loop_watchdog) needs more than the default.
+        detail_chars = _int_param(request, "detail", 600, 8000)
         log_query = select(
             SystemLog.created_at, SystemLog.level, SystemLog.source,
             SystemLog.message, SystemLog.detail,
@@ -190,7 +193,7 @@ async def diagnostics(request: Request):
             )
         recent_logs = [
             {"at": str(c)[:19], "level": lv, "source": src,
-             "message": (m or "")[:300], "detail": (d or "")[:600]}
+             "message": (m or "")[:300], "detail": (d or "")[:detail_chars]}
             for c, lv, src, m, d in (await session.execute(
                 log_query.order_by(SystemLog.id.desc()).limit(log_limit)
             )).all()

@@ -318,7 +318,7 @@ Status für die Rücknahme.
 
 ## Neu erkannt (2026-11-03 … 2026-12-13)
 
-### S-13 — App hängt, wenn die Platten des NAS überlastet sind — 🔶 offen
+### S-13 — App hängt, wenn die Platten des NAS überlastet sind — 🔶 offen, Abzug lesbar (v3.11.3)
 **Datei:** `backend/loop_watchdog.py` (Wächter); Ursache unbekannt
 
 Die Event-Loop steht still, die Oberfläche antwortet nicht, Hintergrund-Tasks
@@ -328,6 +328,14 @@ ruhen. Live:
 - 2026-12-12 zwischen 22:42 und 23:00 dreimal: 67, 134 und 93 s. Gleichzeitig
   liefen Uploads nach Immich in Zeitüberschreitungen (MA-2026-93332), in
   derselben Nacht nahm die Datenbank um 03:02 keine Schreibzugriffe an (S-12).
+- 2026-12-13 zwischen 19:00 und 19:20 sechsmal, während die Synology kopierte.
+
+**Ein Teil davon waren falsche Meldungen (behoben in v3.11.3):** Der Wächter
+wartete beim Melden auf die Datenbank und hielt diese Wartezeit danach für den
+nächsten Hänger, mit abgeschaltetem Abzug („kein Abzug geschrieben“). Die
+Dauern der Folge-Meldungen entsprechen den Abständen zwischen den Meldungen.
+Echt ist jeweils nur die erste Meldung einer Kette, die einen Abzug hat
+(22:42, 22:59, 19:00).
 
 Seit v3.8.6 schreibt der Wächter beim Hängen die Stacks aller Threads ins
 Systemlog. **Die Abzüge vom 2026-12-12 nennen die Ursache trotzdem nicht:**
@@ -343,9 +351,15 @@ einer überlasteten Platte Sekunden bis Minuten brauchen. Beispiel:
 `inputs/inbox._known_state` ruft `os.path.exists` für jede Datei im Eingang
 auf, alle 60 s.
 
-**Nächster Schritt:** Abzug lesbar machen (Thread der Loop zuerst, wartende
-Threads weglassen, keine Lücke beim Wiedereinschalten, ganzer Abzug über die
-Diagnose), dann beim nächsten Hänger die Stelle beheben. Nicht raten.
+**Seit v3.11.3 lesbar:** Die Abzugsdatei nennt in ihrer ersten Zeile den
+Thread der Loop; die Meldung stellt seine Stacks zuerst und zählt die
+wartenden Threads nur. Der Abzug bleibt scharf, während ein Hänger gemeldet
+wird (die Meldung läuft als eigene Aufgabe, eine langsame Datenbank zählt
+nicht als Hänger). `?detail=8000` liefert ihn über die Diagnose ganz
+(`test_loop_watchdog.py` W4–W6).
+
+**Nächster Schritt:** beim nächsten Hänger die genannte Stelle beheben. Nicht
+raten.
 
 ### S-12 — Datenbank nimmt keine Schreibzugriffe an — ✅ behoben (v3.8.4, v3.11.2)
 **Datei:** `backend/services.py`, `backend/fileops.py`
@@ -634,7 +648,7 @@ und produziert Phantom-Fehler.
 Die drei Kandidaten von 2026-04-20 sind erledigt: N-6 und N-7 in v2.31.3,
 der Overlap-Puffer von H-3 in v3.0.0; S-9 in v3.2.0.
 
-Stand 2026-12-13: **S-13** (App hängt) zuerst — den Abzug des Wächters lesbar
-machen, damit der nächste Hänger die Stelle nennt. Danach bei Bedarf M-7
+Stand 2026-12-13: **S-13** (App hängt) — der Abzug ist seit v3.11.3 lesbar;
+beim nächsten Hänger die Stelle beheben, die er nennt. Danach bei Bedarf M-7
 (Klammern in Sortier-Regeln) und M-3 (Zeitzone; betrifft vor allem Videos,
 deren Zeit im Container in UTC steht).
