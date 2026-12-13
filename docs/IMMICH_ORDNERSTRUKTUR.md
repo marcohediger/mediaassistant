@@ -36,7 +36,11 @@ Eine verschachtelte **Ordneransicht** für hochgeladene Assets ist mit Immich 3.
 nicht möglich: Die Speichervorlage kennt keinen Quellpfad, und `{{album}}` wird von
 Schrägstrichen befreit (gemessen).
 
-## Was MA heute tut
+## Was MA vor 3.0 tat (Stand 2026-10-23)
+
+Die Tabelle beschreibt den Stand, von dem die Umsetzung unten ausging. Seit 3.0
+entscheidet `folder_path.py` (`folder_options`, `folder_targets`) über Tags und
+Alben; die hier genannten Funktionen gibt es nicht mehr.
 
 | Stelle | Verhalten |
 |---|---|
@@ -378,9 +382,12 @@ Tags und ihren Album-Namen; Zusammenführung und Retry behandeln `legacy` wie `f
 Set-Option `tag_groups` („Tags in Gruppen", Register „Tags & Ordner"), Standard
 aus. Eingeschaltet kommt jedes Tag, das MediaAssistant schreibt, unter eine von
 fünf festen Wurzeln — ausser den Bildinhalt-Tags der KI, die einzelne, flache
-Tags bleiben wie bisher (Entscheid 2026-10-24). Die Namen stehen nur in
-`backend/tag_groups.py` (`ROOTS`); IA-07, IA-08, die Ordner-Tags, das
-Werkzeug, das Beispiel im Set-Editor und die Tests lesen sie dort.
+Tags bleiben wie bisher (Entscheid 2026-10-24). Die Namen hängen seit 3.6.0
+von der Sprache der Inhalte ab und stehen je Sprache in
+`backend/content_language.py` (Deutsch (Schweiz): `01 Kategorie` …, Englisch:
+`01 Category`, `02 Source`, `03 Places`, `04 Album`, `05 Notes`);
+`tag_groups.ROOTS` sind die der Standardsprache. Die Tabelle zeigt die
+deutschen.
 
 | Wurzel | Inhalt | Beispiel |
 |---|---|---|

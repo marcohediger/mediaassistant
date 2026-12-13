@@ -3,9 +3,9 @@ flowchart TD
     EXIF --> DUPES[IA-02: Duplikate erkennen\nSHA256 exakt + pHash ähnlich\nVideos: nur SHA256 hier]
     DUPES --> DUPECHECK{Duplikat?}
     DUPECHECK -->|Ja| STOP([Pipeline stopp])
-    DUPECHECK -->|Nein| GEO[IA-03: Geocoding\nGPS → Ortsname]
-
-    GEO --> CONVERT[IA-04: Temp. Konvertierung für KI\nVideos: N Frames extrahiert\nvia ffmpeg]
+    DUPECHECK -->|Nein| GEO[IA-03: Geocoding\nGPS → Ortsname\nläuft neben IA-04]
+    DUPECHECK -->|Nein| CONVERT[IA-04: Temp. Konvertierung für KI\nVideos: N Frames extrahiert\nvia ffmpeg]
+    GEO --> COLLECT
     CONVERT --> VPHASH{Video?\npHash aus Frames}
     VPHASH -->|pHash-Match| STOP
     VPHASH -->|OK| COLLECT
@@ -45,7 +45,7 @@ flowchart TD
     TEMPLATE --> ROUTE{Routing}
     ROUTE -->|Dry-Run| DRYRUN[Zielpfad berechnen\nNichts verschieben]
     ROUTE -->|Immich Replace| IMMICH_R[Asset in Immich ersetzen]
-    ROUTE -->|Immich Upload| IMMICH_U[Nach Immich hochladen\nArchivieren wenn immich_archive=true\nQuelle löschen]
+    ROUTE -->|Immich Upload| IMMICH_U[Nach Immich hochladen\nArchivieren wenn immich_archive=true\nQuelle in den Papierkorb des Sets]
     ROUTE -->|Lokal| MOVE[Safe Move:\nKopieren → SHA256 prüfen → Quelle löschen]
 
     MOVE --> CLEANUP[Leere Inbox-Ordner aufräumen]

@@ -134,7 +134,7 @@ set** — and you can have as many as you like. Each set bundles:
 | Inputs | Any number of inbox directories and/or Immich auto-tagging with its own access |
 | Schedule | Continuous, time window, scheduled or manual, with its own interval |
 | Sorting rules | Its own rule list |
-| Folder tags | On or off |
+| Folder tags | None, flat, nested or legacy, plus one album per folder; optionally all tags in tag groups |
 | OCR | On or off, and the mode (screenshots/documents only, or every image) |
 | Metadata | Write directly into the file or into an XMP sidecar; read Google Takeout JSON |
 | Target storage | Library folder or upload to Immich, its own base path and categories |
@@ -173,7 +173,7 @@ between simply downloads again.
 
 MediaAssistant works bidirectionally with Immich:
 
-**Inbox to Immich** — Toggle per inbox directory. Files are analyzed, tagged, and uploaded with albums created from folder structure. The original is deleted from the inbox after upload.
+**Inbox to Immich** — Chosen per processing set (target storage). Files are analyzed, tagged, and uploaded unchanged, with tags and albums from the folder structure if the set wants them. After the upload is verified, the inbox original goes to the set's trash.
 
 **Immich to Pipeline** — Enable polling to auto-process new mobile uploads. Tags, descriptions, and geocoding are added. Assets uploaded by MediaAssistant are automatically skipped (no double processing).
 
@@ -184,10 +184,12 @@ MediaAssistant works bidirectionally with Immich:
 Duplicates are detected automatically and placed in a review queue:
 
 - Side-by-side comparison with thumbnails, EXIF data, keywords, and quality scores
-- **Keep this** — triggers full pipeline re-run with merged metadata from all group members
-- **Batch-Clean** — automatically keeps the best quality file per group with live progress bar
+- **Keep this** — a kept duplicate is filed again with the analysis of the group (no second AI run); a kept original gets the merged data directly in Immich. The other members go to the trash.
+- **Clean up automatically** — keeps the best file per group (only members that still have a file), in the background
 - **Not a duplicate** — re-processes the file through the full pipeline
-- GPS, date, keywords, description, and folder tags are merged automatically
+- **Delete all** — sends every member of the group to the trash, refused if the group changed meanwhile
+- GPS, date, keywords, description, folders and albums of all members are merged into the kept one
+- Buttons answer at once; the work runs in the background and is listed under "In progress"
 
 ## Tag Tools
 
@@ -308,7 +310,8 @@ writes into the file before uploading, so the original has another checksum
 and is reported *not in Immich* — it stays.
 
 Checking and deleting start only on the page, behind the login. The
-diagnostics API reports the summary and nothing else.
+diagnostics API only reads: the summary in its report, the stored results
+(with folder names) under `?task=archive`.
 
 ## Diagnostics API
 
@@ -328,8 +331,10 @@ reaches the token check.
 
 The report covers the version, pipeline state, every module's health, the
 settings, job counts, the Immich and AI connectivity probes, the inbox
-directories, the most recent log entries, and the summary of the old-archive
-check.
+directories, the most recent log entries, the maintenance task running now,
+and the summary of the old-archive check. `?task=<name>` returns the stored
+results of a tool or maintenance task, `?status=<status>&since=<date>` the
+jobs of one status changed since a date.
 
 `process` tells what the app itself costs: CPU over the last minute to hour
 (in percent of one core), memory, threads, and which pages were requested in
@@ -349,13 +354,21 @@ existence.
 
 ## Folder Tags
 
-When a processing set has folder tags switched on, the subdirectory names below its inbox become EXIF keywords and Immich albums:
+Each processing set decides what the subdirectories below its inbox become
+(details and reasons in [`docs/IMMICH_ORDNERSTRUKTUR.md`](docs/IMMICH_ORDNERSTRUKTUR.md)):
 
 ```
 /inbox/vacation/italy/photo.jpg
-  → Keywords: vacation, italy
-  → Immich Album: vacation italy
+  flat     → Keywords: vacation, italy
+  nested   → one tag in a tree: Folders/vacation/italy
+  legacy   → as before 3.0: words split, e.g. for migrated sets
+  albums   → Immich album "vacation italy" (a switch of its own)
 ```
+
+Technical levels (month and day folders, dates like `2019-07`, `DCIM`, camera
+folders like `100APPLE`, Google Takeout's "Photos from 2019") are left out, at
+most four levels are kept. With tag groups on, the folder tags go under the
+album root of the group tree and pure year folders are left out as well.
 
 ## Sorting Rules
 
@@ -438,7 +451,8 @@ as the default base path for new sets.
 | `AI_API_KEY` | AI backend API key (if required) |
 | `IMMICH_URL` | Immich server URL |
 | `IMMICH_API_KEY` | Immich API key |
-| `GEOCODING_PROVIDER` | nominatim / photon / google |
+| `GEO_PROVIDER` / `GEO_URL` / `GEO_API_KEY` | Geocoding: nominatim / photon / google, its address, the key for Google |
+| `DIAGNOSTICS_TOKEN` | A token for the diagnostics API in addition to those generated in Settings |
 | `SMTP_SERVER` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | Email notifications |
 | `LIBRARY_BASE_PATH` | Library base path |
 | `INBOX_PATH` | Default inbox path |
@@ -447,7 +461,15 @@ as the default base path for new sets.
 
 ## Safe File Operations
 
-Every file move uses copy → verify hash → delete. No data loss even on interrupted operations.
+Every file operation — move, copy, download, upload, replace, write metadata,
+delete — goes through one module that writes its intent to a ledger before it
+touches anything and its outcome afterwards. A move copies, checks the SHA-256
+at the destination, and only then removes the source; nothing is ever
+overwritten. Deleting means the trash: the set's own trash folder (emptied
+after 30 days) or Immich's trash. A copy goes only while another, just
+verified copy of the same content exists. Operations a crash or a blocked
+database left open are reconciled against disk and Immich before anything
+runs again.
 
 A missing service or drive is never blamed on a file. If the AI backend,
 geocoding or Immich is not usable, or an inbox or library drive is not

@@ -21,7 +21,7 @@ Der Kern ist als Test festgehalten:
 | `PUT /api/assets/copy` mit Standardwerten **ersetzt die Sidecar des Ziels** durch die der Quelle; danach liest Immich sie neu ein. | **R-18 bestätigt:** Tags, Beschreibung, Bewertung und Datum des neuen Assets werden durch die alten ersetzt. Beim Ersetzen `sidecar: false` senden und Tags/Beschreibung selbst übertragen. |
 | `POST /api/trash/restore/assets` meldet `count` = Anzahl gesendeter IDs, auch wenn nichts im Papierkorb lag. | Wiederherstellen immer nachprüfen (`restore_asset()` tut das). |
 | Papierkorb: an, 30 Tage, Leerung automatisch jede Nacht. | Passt zum lokalen Papierkorb (30 Tage). Live-Einstellung prüfen, sie ist pro Server änderbar. |
-| `deviceId` gibt es in 3.x nicht mehr. | Der Poller erkennt eigene Uploads nur noch über bekannte Asset-IDs. Ersatz: eigener Metadaten-Schlüssel beim Upload (gemessen, siehe f). |
+| `deviceId` gibt es in 3.x nicht mehr. | Damals erkannte der Poller eigene Uploads nur über bekannte Asset-IDs. Seit 3.0 zusätzlich über offene Upload-Absichten im Protokoll und den eigenen Metadaten-Schlüssel (R-24, siehe f). |
 | Suche ohne `visibility` liefert in 3.x **alle** Sichtbarkeiten ausser `locked`. | `get_recent_assets` setzt jetzt `visibility: "timeline"` (Verhalten wie 2.x). |
 | Ein mit `lock_asset` gesperrtes Asset sieht der API-Key nicht mehr (GET und DELETE → 400). | Im Register darf ein gesperrtes Immich-Exemplar nicht als „missing" gelten; es lässt sich per API auch nicht mehr löschen. |
 
@@ -169,11 +169,11 @@ Nacht gelöscht, auch was MA mit `force=false` dorthin gelegt hat. Ein erneutes
 | Beobachtung | Messung |
 |---|---|
 | **API-Tag direkt nach dem Upload verdrängt die XMP-Tags.** | Upload mit XMP-Tag X, sofort `PUT /api/tags/<Y>/assets` → am Ende nur Y (2 von 2). Mit 8 s Pause vor dem Taggen → X und Y. Grund: das Taggen schreibt die Sidecar (`TagsList`), bevor die erste Extraktion sie liest. |
-| Immich liest Tags aus `TagsList`, sonst `HierarchicalSubject`, sonst `Keywords` — nicht aus `dc:subject`. | Laut Code. MA schreibt in Sidecars `Subject`; Tags kommen in Immich also nur über die API an. |
+| Immich liest Tags aus `TagsList`, sonst `HierarchicalSubject`, sonst `Keywords` — nicht aus `dc:subject`. | Laut Code. Damals schrieb MA in Sidecars nur `Subject`, Tags kamen in Immich nur über die API an. Seit 3.1 schreibt IA-07 auch `TagsList` und `HierarchicalSubject` (`step_ia07_exif_write.py`). |
 | Beschreibung per API lässt Tags stehen. | `PUT /api/assets/<id> {"description":…}` nach dem Taggen → Tags unverändert. |
 | Löschen kurz nach Upload oder Änderung hinterlässt verwaiste Dateien im Immich-Speicher. | Taggen und innerhalb ~1 s `force=true` → Sidecar-Job schreibt danach noch eine XMP. Löschen während der Speicher-Vorlage verschiebt → Original und XMP bleiben am alten Ort. Vorschaubilder entstehen nach dem Löschen. Immichs Integritätsbericht (3.0) zeigt sie als „untracked". Laut Code würde ein späteres Asset am selben Vorlagenpfad eine dort liegende `<name>.xmp` als Sidecar übernehmen. |
 | **Gesperrte Assets sind für den API-Key unsichtbar.** | `PUT /api/assets {"ids":["<id>"],"visibility":"locked"}` → `204`. Danach `GET /api/assets/<id>` → `400 {"message":"Not found or no asset.read access"}`, `DELETE` → `400 … no asset.delete access`, Suche findet es nicht, erneuter Upload → `200 duplicate` mit dieser ID. Ein API-Key hat nie eine erhöhte Sitzung. `get_asset_state` meldet solche Assets als „missing" — nach `lock_asset` darf „missing" also nicht „verloren" heissen. |
-| Eigene Metadaten-Schlüssel beim Upload. | Multipart-Feld `metadata=[{"key":"mediaassistant","value":{…}}]` → `GET /api/assets/<id>/metadata/mediaassistant` → `200` mit Wert. Auch nachträglich per `PUT /api/assets/<id>/metadata`. Möglicher Ersatz für den `deviceId`-Filter des Pollers. |
+| Eigene Metadaten-Schlüssel beim Upload. | Multipart-Feld `metadata=[{"key":"mediaassistant","value":{…}}]` → `GET /api/assets/<id>/metadata/mediaassistant` → `200` mit Wert. Auch nachträglich per `PUT /api/assets/<id>/metadata`. Seit 3.0 umgesetzt (R-24): `upload_asset` setzt den Schlüssel, der Poller liest ihn (`inputs/immich.py`). |
 | Stack wird aufgelöst, wenn seine Nicht-Hauptassets gelöscht werden. | Release-Notes 3.1, nicht gemessen. |
 | Berechtigungen der Aufrufe | `asset.upload`, `asset.read`, `asset.update`, `asset.delete` (auch Wiederherstellen), `asset.copy`. |
 
@@ -185,4 +185,4 @@ Nacht gelöscht, auch was MA mit `force=false` dorthin gelegt hat. Ein erneutes
 | `trash_asset(id)` | `DELETE … force=false` (über `delete_asset`, protokolliert vorher/nachher), danach Prüfung auf „trashed", sonst Ausnahme. |
 | `restore_asset(id)` | `POST /api/trash/restore/assets`, protokolliert vorher/nachher, danach Prüfung auf „present", sonst Ausnahme. Auf ein vorhandenes Asset: No-op. |
 
-`delete_asset` und seine Aufrufer sind unverändert (`force=True` bleibt Standard).
+`delete_asset` hat seit 3.2.0 keine Vorgabe mehr für `force`; jeder Aufrufer schreibt aus, was er meint. Endgültig löschen (`force=True`) tun nur Tests für ihre eigenen Assets, die App geht über `fileops` und den Papierkorb.

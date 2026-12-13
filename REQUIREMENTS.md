@@ -7,14 +7,18 @@
 >
 > Der aktuelle Stand steht woanders:
 > - Funktionsumfang für Nutzer → [`README.md`](README.md)
-> - Alle Funktionen im Code → [`SHARED_FUNCTIONS.md`](SHARED_FUNCTIONS.md)
+> - Wichtige Funktionen im Code → [`SHARED_FUNCTIONS.md`](SHARED_FUNCTIONS.md)
+> - Bekannte Risiken → [`KNOWN_RISKS.md`](KNOWN_RISKS.md)
 > - Was wann warum geändert wurde → [`CHANGELOG.md`](CHANGELOG.md)
 > - Konventionen und Stolperfallen → [`AGENTS.md`](AGENTS.md)
 >
 > Seit dieser Spec dazugekommen und hier **nicht** beschrieben: Duplikat-
 > Review mit Seite-an-Seite-Vergleich, OIDC-Anmeldung, KI-Loadbalancer über
-> mehrere Backends, Register „Werkzeuge" (Tag-Aufräumen und Schreibweisen
-> zusammenführen) und die nur lesende Diagnose-API.
+> mehrere Backends mit Ausfallsicherung, Verarbeitungs-Sets, Module einzeln
+> neu ausführen, Protokoll aller Dateioperationen mit Papierkorb, Tag-Gruppen,
+> Sprache der Inhalte, Pause bei fehlendem Dienst oder Laufwerk, Register
+> „Werkzeuge" (Tag-Aufräumen, Schreibweisen zusammenführen, leere Tags, Tags in
+> Gruppen umstellen, alte Ablage aufräumen) und die nur lesende Diagnose-API.
 
 ## Projektbeschreibung
 Dauerhafter Docker-Service der Fotos/Videos automatisch verarbeitet:

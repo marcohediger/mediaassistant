@@ -95,9 +95,9 @@ MediaAssistant/
 │   │                           #   styleguide.html = alle Bausteine zum Anschauen
 │   ├── i18n/                   # de.json / en.json
 │   ├── version.py              # VERSION-String + DATE
-│   ├── test_duplicate_fix.py   # Race-Conditions + Duplikat-Tests (26 Tests)
-│   ├── test_retry_file_lifecycle.py  # Retry-File-Lifecycle (37+ Asserts, real Immich)
-│   ├── test_testplan_final.py  # Testplan-Smoketest (60 Asserts, UI-Erreichbarkeit)
+│   ├── test_duplicate_fix.py   # Race-Conditions + Duplikat-Tests
+│   ├── test_retry_file_lifecycle.py  # Retry-File-Lifecycle (echtes Immich)
+│   ├── test_testplan_final.py  # Testplan-Smoketest (UI-Erreichbarkeit)
 │   └── test_support/           # invariants.py: check_no_file_lost, FileGuard, delete_test_jobs
 ├── data/                       # Mounts ./data → /app/data im Container
 │   ├── mediaassistant.db       # Dev-DB (SQLite)
@@ -296,7 +296,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 |---|---|---|
 | `backend/test_duplicate_fix.py` | 28 Tests: Duplikat-Fix #38 + Race-Conditions + zirkuläre Duplikate | `docker exec mediaassistant-dev python /app/test_duplicate_fix.py` |
 | `backend/test_retry_file_lifecycle.py` | 110 Asserts: kompletter Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, immich+file-storage, error+warning, missing-file, stale-warning, stuck-state) | `docker exec mediaassistant-dev python /app/test_retry_file_lifecycle.py` |
-| `backend/test_testplan_final.py` | 68 Asserts: API/UI Smoke-Tests | `docker exec mediaassistant-dev python /app/test_testplan_final.py` |
+| `backend/test_testplan_final.py` | 51 Prüfungen: API/UI Smoke-Tests | `docker exec mediaassistant-dev python /app/test_testplan_final.py` |
 | `backend/test_ai_backends.py` | AI-Backend-Loadbalancer | `docker exec mediaassistant-dev python /app/test_ai_backends.py` |
 | `backend/test_startup_imports.py` | Startpfad importierbar (Release-Vorstufe) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
 | `backend/test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `docker exec mediaassistant-dev python /app/test_sets_migration.py [quelle]` |

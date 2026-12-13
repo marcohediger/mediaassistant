@@ -1,6 +1,6 @@
 # Known Risks
 
-Ergebnis eines Logik- und Architektur-Reviews (Stand: 2026-04-20, durchgesehen 2026-09-02 und 2026-10-29 gegen v3.1.3). Dokumentiert bekannte theoretische Risiken — **keine akuten Bugs**. Die meisten triggern nur in seltenen Crash-/Race-Szenarien. Kontext: Single-Admin-LAN-Setup, Server mit USV, kein Internet-Exposure.
+Ergebnis eines Logik- und Architektur-Reviews (Stand: 2026-04-20, durchgesehen 2026-09-02, 2026-10-29 gegen v3.1.3 und 2026-12-13 gegen v3.11.2). Dokumentiert bekannte theoretische Risiken — **keine akuten Bugs**. Die meisten triggern nur in seltenen Crash-/Race-Szenarien. Kontext: Single-Admin-LAN-Setup, Server mit USV, kein Internet-Exposure.
 
 Einträge, die inzwischen erledigt sind, bleiben mit ✅ und Fix-Version
 stehen — die Begründung, warum es ein Risiko war, ist beim nächsten
@@ -224,12 +224,16 @@ Buchstaben (`?????`, `---`, reine Zahlen) und Schrift-Mischungen wie
 Für das, was schon in Sidecars und Immich liegt, gibt es das Register
 **Werkzeuge**: Löschen nach Muster und Zusammenführen von Schreibweisen.
 
+**Seit v3.4.0 / v3.6.0:** „Schreibweisen zusammenführen“ fragt auf Wunsch die
+KI, repariert kaputte Wörter und übersetzt fremdsprachige Tags in die Sprache
+der Inhalte (`tag_spelling.check_translation`), jeweils als Vorschlag mit
+Häkchen.
+
 **Rest-Risiko (nicht priorisiert):** Max-Länge und inhaltliche Whitelist
 fehlen weiterhin. Ein sinnvolles, aber falsches Wort erkennt kein Filter
-— dafür bleibt `ma-ghost-tag-detect`.
-
-Die KI-Stufe für Synonyme und Englisch → Deutsch ist
-Issue #45 (Gitea), auf GitHub #55.
+— dafür bleibt `ma-ghost-tag-detect`. Synonyme (verschiedene Wörter, gleiche
+Bedeutung) führt nichts zusammen; das ist der offene Rest von Issue #45
+(Gitea), auf GitHub #55.
 
 ---
 
@@ -257,9 +261,10 @@ Scan endlos laufen lassen. Der Scan geht jetzt mit `os.scandir` und
 ### M-3 — Zeitzone-Handling inkonsistent
 **Datei:** `backend/file_operations.py` (`parse_date`)
 
-`parse_date` entfernt die Zeitzone → die Pfad-Auflösung verwendet die
-lokale Container-TZ. Weicht die Container-TZ von der des Nutzers ab,
-landen Grenzfälle im falschen Monat/Jahr.
+`parse_date` entfernt die Zeitzone, ohne umzurechnen. Fotos tragen meist
+Ortszeit, das passt. Videos tragen ihre Zeit oft in UTC (`…Z`): Eine Aufnahme
+kurz nach Mitternacht landet dann im Vortag, am Monatsende im falschen
+Monat. Am 2026-12-13 unverändert geprüft.
 
 **Fix (nicht priorisiert):** Container-TZ-Config `TZ=Europe/Zurich` sicherstellen (ist im README dokumentiert).
 
@@ -311,6 +316,129 @@ Status für die Rücknahme.
 
 ---
 
+## Neu erkannt (2026-11-03 … 2026-12-13)
+
+### S-13 — App hängt, wenn die Platten des NAS überlastet sind — 🔶 offen
+**Datei:** `backend/loop_watchdog.py` (Wächter); Ursache unbekannt
+
+Die Event-Loop steht still, die Oberfläche antwortet nicht, Hintergrund-Tasks
+ruhen. Live:
+- 2026-12-09, 4 Minuten, danach beendete sich der Prozess mit Code 0 (nicht
+  OOM, nicht vom Nutzer).
+- 2026-12-12 zwischen 22:42 und 23:00 dreimal: 67, 134 und 93 s. Gleichzeitig
+  liefen Uploads nach Immich in Zeitüberschreitungen (MA-2026-93332), in
+  derselben Nacht nahm die Datenbank um 03:02 keine Schreibzugriffe an (S-12).
+
+Seit v3.8.6 schreibt der Wächter beim Hängen die Stacks aller Threads ins
+Systemlog. **Die Abzüge vom 2026-12-12 nennen die Ursache trotzdem nicht:**
+- Die Diagnose-API schneidet das Detail nach 600 Zeichen ab, vorne stehen nur
+  die wartenden Threads von aiosqlite.
+- Der Thread der Event-Loop ist im Abzug nicht als solcher erkennbar.
+- Beim mittleren Hänger fehlt der Abzug ganz („kein Abzug geschrieben“). Der
+  Wächter schaltet den Abzug nach einer Meldung ab und erst in der nächsten
+  Runde wieder ein; hängt die Loop dazwischen, ist er nicht scharf.
+
+**Verdacht, unbestätigt:** synchrone Dateizugriffe in der Event-Loop, die auf
+einer überlasteten Platte Sekunden bis Minuten brauchen. Beispiel:
+`inputs/inbox._known_state` ruft `os.path.exists` für jede Datei im Eingang
+auf, alle 60 s.
+
+**Nächster Schritt:** Abzug lesbar machen (Thread der Loop zuerst, wartende
+Threads weglassen, keine Lücke beim Wiedereinschalten, ganzer Abzug über die
+Diagnose), dann beim nächsten Hänger die Stelle beheben. Nicht raten.
+
+### S-12 — Datenbank nimmt keine Schreibzugriffe an — ✅ behoben (v3.8.4, v3.11.2)
+**Datei:** `backend/services.py`, `backend/fileops.py`
+
+Eine grosse Kopie auf dieselben Platten liess SQLite länger als die
+`busy_timeout` von 600 s auf die Schreibsperre warten („database is locked“,
+„locking protocol“). Live 2026-12-05: 23 Jobs endeten als Fehler.
+
+**Seit v3.8.4:** Die Datenbank ist ein Dienst wie KI und Immich
+(`services.DATABASE`). Die Pipeline pausiert, der Job wartet, der
+Health-Watcher setzt fort (US-37).
+
+**Seit v3.11.2:** Ein Modul, das mitten in einer Dateioperation an der
+gesperrten Datenbank scheitert, liess die Operation im Protokoll offen. Jeder
+weitere Lauf des Jobs scheiterte dann an „bereits eine Operation offen“, bis
+die App neu startete (live MA-2026-93489). `fileops.settle_abandoned` gleicht
+solche Operationen jetzt vor jedem Lauf des Jobs ab.
+
+**Lehre:** Abgleich nur beim Start deckt Abstürze ab, nicht Fehler in der
+laufenden App, die denselben Zustand hinterlassen.
+
+### S-14 — Knöpfe mit langer Arbeit liefen im Request — ✅ behoben (v3.9.0)
+**Datei:** `backend/user_actions.py`
+
+Neun Video-Gruppen „Behalten“ liefen nebeneinander in ihren Requests, je
+16–91 s. Der Reverse Proxy gab nach 60 s auf, die Seite sah abgestürzt aus,
+die Arbeit lief unsichtbar weiter. Seither: Request prüft und beansprucht,
+die Arbeit läuft im Hintergrund, eine Aktion nach der anderen je Spur,
+sichtbar unter „In Bearbeitung“ (US-40).
+
+### S-15 — Spender teilten eine Datei, sie blieb ohne Job liegen — ✅ behoben (v3.10.1)
+**Datei:** `backend/routers/duplicates.py`, `backend/recovery.py`
+
+Gleiche Dateien gleichen Namens landen als eine Datei im Duplikat-Ordner,
+der zweite Job verweist darauf. Beim Auflösen hielten sich die Spender die
+Datei gegenseitig fest: beide Jobs gelöscht, die Datei blieb ohne Job in
+`error/duplicates/` (live 71-mal). Jetzt löst ein Spender die Verweise der
+anderen Spender derselben Gruppe; eine einmalige Reparatur beim Start räumte
+die Reste weg oder machte sie zu Fehler-Jobs (US-42).
+
+### S-16 — Last im Leerlauf wächst mit der Zahl der Jobs — ✅ behoben (v3.11.1)
+**Datei:** `backend/routers/dashboard.py`, `backend/inputs/immich.py`, `backend/worker.py`
+
+Live 2026-12-13 bei leerer Warteschlange: ein Drittel einer CPU, 1,16 GB.
+Das Dashboard (alle 5 s je offenem Tab) und der Immich-Abruf gingen ohne Index
+durch alle Jobs, Worker, Taktgeber und „Neu ausführen“ stellten 7 Abfragen pro
+Sekunde, Speicher der Arbeit wurde nie zurückgegeben. Nach dem Fix auf Live:
+2,4 % eines Kerns, 180 MB.
+
+**Rest:** Jede neue Abfrage auf `jobs` in einem Pfad, der regelmässig läuft,
+braucht einen Index. `test_idle_load.py` prüft die Abfragepläne nur für
+Dashboard und Immich-Abruf. Die Diagnose zeigt CPU, Speicher und die Anfragen
+der letzten Minuten (`process`), `?profile=` die Stellen im Code.
+
+### S-17 — „Alte Ablage aufräumen“ löscht endgültig — Absicht, abgesichert (v3.11.0)
+**Datei:** `backend/archive_check.py`, `backend/fileops.py`
+
+Was der Container löscht, landet nicht im Papierkorb der Synology. Danach ist
+Immich der einzige Ort dieser Bilder.
+
+**Abgesichert:** Gelöscht wird nur, was Immich mit derselben SHA-1 hat und
+nicht im Papierkorb; Immich wird vor jedem Paket erneut gefragt; die Datei
+muss noch die gelesene sein (Grösse, Änderungszeit); nie in einem Ordner von
+MediaAssistant und nie ein Exemplar aus dem Register; Protokoll und Systemlog
+je Datei; Starten nur auf der Seite hinter dem Login, die Diagnose liest nur.
+Originale aus dem direkten Schreibmodus haben eine andere Prüfsumme und
+bleiben liegen.
+
+**Nicht abgesichert:** ein Bild, das der Nutzer danach in Immich löscht und
+dessen Papierkorb Immich leert. Dafür braucht es eine Sicherung von Immich.
+
+### S-18 — Immich ignoriert unbekannte Suchfilter
+**Betrifft:** jede Suche gegen Immich
+
+`search/metadata` lässt einen Filter, den es nicht kennt (gemessen: `deviceId`
+in Immich 3.3.5), stillschweigend weg und liefert die **ganze Bibliothek**.
+Am 2026-11-03 landeten so auf Dev 50 fremde Bilder im Papierkorb
+(wiederhergestellt). Am 2026-12-13 geprüft: Kein Code verlässt sich mehr auf
+einen solchen Filter.
+
+**Regel:** Vor jeder Aktion auf Suchergebnissen prüfen, ob der Filter
+gegriffen hat (Anzahl, Merkmale der Treffer).
+
+### M-8 — Ein Original im Papierkorb von Immich zählt als vorhanden
+**Datei:** `backend/pipeline/step_ia02_duplicates.py`, `backend/immich_client.py` (`asset_exists`)
+
+`GET /assets/{id}` antwortet auch für ein Asset im Papierkorb mit 200. IA-02
+macht eine neue Datei deshalb zum Duplikat eines Bildes, das der Nutzer in
+Immich gelöscht hat. Nichts geht verloren, die Datei wartet auf der
+Duplikat-Seite. Bewusst so gelassen (2026-12-11): Der Nutzer entscheidet dort.
+
+---
+
 ## Neu erkannt (2026-11-02)
 
 ### S-11 — libxml2 im Image mit CVE-2026-6653 (kritisch laut Scanner) — 🔶 entschärft (v3.5.1)
@@ -334,7 +462,8 @@ das Manifest wird abgewiesen.
 
 **Offen:** Der Scanner meldet das Paket weiter, solange es im Image liegt.
 Das Dockerfile führt `apt-get upgrade` aus; sobald Debian einen Fix für
-trixie veröffentlicht, nimmt ihn der nächste Build mit.
+trixie veröffentlicht, nimmt ihn der nächste Build mit. Am Image 3.11.2
+(2026-12-13) geprüft: weiterhin `…-2.1+deb13u3`, kein Fix.
 
 ---
 
@@ -493,8 +622,8 @@ und produziert Phantom-Fehler.
 - **A-3** 🔶 v3.0.0: Reihenfolge und Abhängigkeiten stehen nur in `pipeline/registry.py`; IA-03 läuft als Seiten-Task neben IA-04, jedes Modul hält nur sein Betriebsmittel (`resources.py`). Weitere Module laufen noch nacheinander.
 - **A-4** Kein exponentieller Backoff für Pipeline-Retries (hängende Jobs werden bis zu dreimal neu eingereiht). Uploads nach Immich haben einen eigenen Backoff.
 - ~~**A-6** `filewatcher.py` ist 830-Zeilen-Gott-File (Scan + Poll + Worker + Recovery + Scheduler).~~ ✅ v3.0.0: zerlegt in `inputs/`, `worker.py`, `recovery.py`; `filewatcher.py` ist nur noch der Taktgeber.
-- **A-7** 🔶 `_resolve_duplicate_group` ist seit v3.0.0 in feste Schritte zerlegt (beanspruchen, prüfen, Papierkorb, behaltener Job, Endzustand), die Business-Logik liegt aber weiterhin im Router (`routers/duplicates.py`, rund 1950 Zeilen).
-- **A-8** SQLite Query-Plan für Duplicate-View ungetestet.
+- **A-7** 🔶 `_resolve_duplicate_group` ist seit v3.0.0 in feste Schritte zerlegt (beanspruchen, prüfen, Papierkorb, behaltener Job, Endzustand), seit v3.9.0 laufen die Knöpfe im Hintergrund (`user_actions.py`). Die Business-Logik liegt aber weiterhin im Router (`routers/duplicates.py`, rund 2280 Zeilen).
+- **A-8** 🔶 SQLite-Abfragepläne: Dashboard und Immich-Abruf seit v3.11.1 getestet (`test_idle_load.py`), die Duplikat-Seite weiterhin nicht.
 - ~~**A-9** Kein globaler Filesystem-Healthcheck auf Inbox/Library-Mount. Die Set-Liste zeigt nur an, ob der Basis-Pfad existiert.~~ ✅ v3.3.0: `storage.py` markiert jeden Eingang und Basis-Pfad mit `.mediaassistant`. Fehlt die Markierung, ist der Ordner leer, obwohl das Register dort Dateien kennt, oder ist er nicht lesbar, hält die Pipeline an; der Job wartet. Geprüft wird beim Start jedes Jobs, vor jeder Dateioperation, beim Abgleich nach einem Absturz, im Stale-Watchdog, beim Retry und im Inbox-Scanner (US-26, US-27, `test_storage.py`).
 - **A-10** 🔶 Die Reproducer in `test_data_safety_local.py` / `test_data_safety_immich.py` und US-18 simulieren Abstürze an festen Stellen (z. B. mitten im Ersetzen in Immich, R-10e) samt Wiederaufnahme. Ein echtes Abschiessen des Prozesses während eines Laufs fehlt weiterhin.
 
@@ -504,3 +633,8 @@ und produziert Phantom-Fehler.
 
 Die drei Kandidaten von 2026-04-20 sind erledigt: N-6 und N-7 in v2.31.3,
 der Overlap-Puffer von H-3 in v3.0.0; S-9 in v3.2.0.
+
+Stand 2026-12-13: **S-13** (App hängt) zuerst — den Abzug des Wächters lesbar
+machen, damit der nächste Hänger die Stelle nennt. Danach bei Bedarf M-7
+(Klammern in Sortier-Regeln) und M-3 (Zeitzone; betrifft vor allem Videos,
+deren Zeit im Container in UTC steht).

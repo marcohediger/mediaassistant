@@ -2,6 +2,12 @@
 
 Branch: `umbau/dateieingabe-verarbeitung` · Auslieferung: ein Release am Ende (2.33.0)
 
+> **Ausgeliefert als 3.0.0** (zusammen mit dem Design-Umbau und „Module &
+> Datensicherheit“). Abweichung vom Plan unten: Auch der Metadaten-Schreibmodus
+> ist pro Set. Die Stories US-11 … US-14 dieses Plans sind die `S-US` in
+> `backend/test_sets_e2e.py`, nicht die gleich nummerierten in
+> `test_e2e_user_stories.py`.
+
 ## Ziel
 
 Beliebig viele **Sets**. Jedes Set bündelt, was heute global eingestellt ist:

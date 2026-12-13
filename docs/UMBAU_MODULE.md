@@ -176,7 +176,7 @@ IA-01 EXIF ─┬─> IA-02 Duplikat (Schranke: Duplikat → Stopp, vor allen Ne
 | R-12, R-13 versteckte Steuerwerte, Identität per Name | Steuerwerte werden Laufparameter; CSV-Retry nur bei eindeutigem Treffer, sonst Rückfrage. |
 | R-15 Route folgt der Asset-ID | Ziel kommt aus dem Set, nicht aus `immich_asset_id`. |
 | R-16, R-17 Takeout-JSON, Sidecars | JSON wird nicht mehr gelöscht, sondern nach dem Schreiben (GPS/Datum in IA-07) in den Papierkorb; vorhandene Sidecars werden vor dem Überschreiben gesichert. |
-| R-18, R-19, R-22 Immich-Semantik | gegen Immich **3.1.0** prüfen (Dev läuft noch 2.6.3 → zuerst aktualisieren, Issue #48). |
+| R-18, R-19, R-22 Immich-Semantik | gegen Immich **3.1.0** prüfen (Dev lief damals noch 2.6.3, Issue #48; erledigt, Dev läuft 3.3.5 wie Produktion). |
 | R-20 verlorene Merge-Daten | Merges sind eigene Läufe mit `copied_from_run_id`. |
 | R-21 keine Spur | Protokoll + Papierkorb. |
 | R-23 Ordner-Aufräumen | Prüfung über echte Enthaltensein-Beziehung. |

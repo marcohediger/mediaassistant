@@ -1,22 +1,10 @@
 # Testplan — MediaAssistant
 
 > Dieses Dokument beschreibt **was** zu testen ist (Szenarien, erwartete
-> Ergebnisse, Test-Skripte). Konkrete Test-**Resultate** eines bestimmten
-> Releases gehören in den jeweiligen Commit / `CHANGELOG.md` — nicht hierhin,
-> weil sie sonst beim nächsten Release sofort veraltet sind.
->
-> **Wie ausführen:**
-> ```bash
-> docker exec mediaassistant-dev python /app/test_duplicate_fix.py
-> docker exec mediaassistant-dev python /app/test_retry_file_lifecycle.py
-> docker exec mediaassistant-dev python /app/test_testplan_final.py
-> docker exec mediaassistant-dev python /app/test_ai_backends.py
-> docker exec mediaassistant-dev python /app/test_keep_flow.py
-> docker exec mediaassistant-dev python /app/test_folder_structure.py
-> docker exec mediaassistant-dev python /app/test_v29_stress.py
-> docker exec mediaassistant-dev python /app/test_no_file_loss.py
-> docker exec mediaassistant-dev python /app/test_immich_dedup.py
-> ```
+> Ergebnisse, Test-Skripte). Konkrete Test-**Resultate** eines Laufs
+> (Datum × Skript × Pass/Fail, nur abstrakte Zahlen) stehen in
+> [`TESTRESULTS.md`](TESTRESULTS.md) — nicht hier, weil sie sonst beim
+> nächsten Release sofort veraltet sind.
 >
 > Test-Daten: Panasonic DMC-GF2 JPGs, DJI FC7203 JPGs, iPhone 12 Pro
 > HEIC/MOV, Casio EX-S600 JPGs, generierte PNG/GIF/WebP/TIFF, UUID
@@ -24,6 +12,62 @@
 >
 > **Versions-Änderungen, die Tests betreffen**, gehören in `CHANGELOG.md` —
 > nicht in dieses Dokument.
+
+## Wie ausführen
+
+Alle Skripte laufen im Dev-Container gegen echtes Immich, echte KI und die
+echte Dev-DB (siehe `AGENTS.md`): `docker exec mediaassistant-dev python
+/app/<skript> [Teile]`.
+
+**Release-Gate** — vor jedem Release, alle Stories PASS (Abschnitt 15):
+
+```bash
+docker exec mediaassistant-dev python /app/test_startup_imports.py
+docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
+```
+
+| Skript | Was | Teile / Argumente |
+|---|---|---|
+| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-43 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
+| `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen (auch am gebauten Image) | — |
+| `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`retry_job`, zirkuläre Duplikate (Abschnitt 13) | — |
+| `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
+| `test_testplan_final.py` | API/UI-Smoke-Tests zu den Abschnitten 1–12 | — |
+| `test_ai_backends.py` | KI-Loadbalancer | — |
+| `test_ai_key.py` | KI-Backends über die OpenAI-Schnittstelle: API-Key, Modelle prüfen, Ausfallsicherung | `K C F` |
+| `test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `[quelle]` |
+| `test_sets_e2e.py` | Verarbeitungs-Sets: Scan, zwei Sets (S-US11), Immich nur einreihen (S-US12), Neustart während Immich-Job (S-US13) | — |
+| `test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz und vor dem nächsten Lauf | — |
+| `test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich | — |
+| `test_immich_trash.py` | Papierkorb von Immich 3.x: statt löschen, wiederherstellen, Zustand, Upload einer Datei im Papierkorb | — |
+| `test_no_direct_file_ops.py` | Wächter: keine destruktive Dateioperation ausserhalb von `fileops.py` | — |
+| `test_no_direct_step_result.py` | Wächter: `jobs.step_result` schreibt nur `runs.py` | — |
+| `test_data_safety_local.py` | Reproducer der lokalen Datenverlust-Risiken (R-…), Pipeline pausiert | `R-05 …` |
+| `test_data_safety_immich.py` | Reproducer der Datenverlust-Risiken mit Immich (R-…), Pipeline pausiert | `R-10e …` |
+| `test_jobs_autoincrement.py` | R-26: Job-IDs werden nie zweimal vergeben | `[kopie.db]` |
+| `test_module_runs.py` | `module_runs`: Schreiben über `runs.py`, Sicht `step_result`, Migration | `[kopie.db]` |
+| `test_module_rerun.py` | Neu ausführen: Vorschau, Kaskade, veraltet, KI nur auf Wunsch, Immich-Modus, Abbruch | — |
+| `test_executor.py` | Ausführung nach Abhängigkeiten: Register, IA-03 als Seiten-Task, Betriebsmittel-Grenzen | — |
+| `test_history_view.py` | `job_view.module_blocks`, Verlauf, Exemplare, `/api/history/*`, Wiederherstellen, Bestandsprüfung | — |
+| `test_storage.py` | Fehlendes Laufwerk (`storage.py`): Markierung, Pause, Parken, Scanner, Wartung ohne Laufwerk | `S1 … S12` |
+| `test_loop_watchdog.py` | Wächter der Event-Loop: blockierte Loop → Stacks aller Threads im Systemlog | — |
+| `test_idle_load.py` | Last im Leerlauf: Abfragepläne mit Index, Anfragen pro Sekunde, Diagnose `process`/`?profile=`, Speicher zurückgeben | `Q I D R` |
+| `test_folder_structure.py` | Ordnerstruktur als Tags und Alben (`folder_path.py`, Optionen pro Set) | — |
+| `test_tag_groups.py` | Tag-Gruppen und Werkzeug „Tags in Gruppen umstellen“ gegen echtes Immich | `e1 … e7 m` |
+| `test_content_language.py` | Sprache der Inhalte: Sprachtabelle, Prompt, Fingerabdrücke, Gruppen-Namen, Geocoding | `T P F G O` |
+| `test_tag_merge.py` | Werkzeuge „Schreibweisen zusammenführen“ und „Leere Tags löschen“ gegen echtes Immich und echte KI | `K S A R E L P D` |
+| `test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung über die Diagnose-API (`?task=`, `?status=&since=`), zu Unrecht Verwaiste | `B T O R A W` |
+| `test_archive.py` | Werkzeug „Alte Ablage aufräumen“: Seite, Prüfen, Löschen, Diagnose, `fileops`-Sperre, Abbrechen | `P C D G F X` |
+| `test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich (geteiltes Asset, Übertragung, Analyse-Kopie, Altbestand, „Alle löschen“) | `D6 … D14` |
+| `test_dup_page_errors.py` | Duplikat-Seite und Duplikat-Fehler gegen echtes Immich | `L P M C V T A` |
+| `test_keep_flow.py` | „Behalten“ und „Kein Duplikat“ mit alten `folder_tags`, echte Router-Funktionen | — |
+| `test_v29_merge.py` | Daten-Merge der Duplikat-Auflösung (FTAG-38 … FTAG-50), Ordner als rohe Pfade | — |
+| `test_v29_stress.py` | Stress und Edge-Cases (Abschnitt 12c) gegen echtes Immich | — |
+| `test_no_file_loss.py` | Datei-Verlust-Prävention (Abschnitt 12d) | — |
+| `test_deep_edge.py` | Interaktions-Kombinationen und Races in eigener Sandbox, Pipeline pausiert | — |
+| `test_shared_functions.py` | Funktionen aus `SHARED_FUNCTIONS.md` mit Grenz- und Fehleingaben (None, leer, ungültige Pfade und IDs) | — |
+| `test_ia04_convert.py` | IA-04 ohne ImageMagick: GIF (erstes Bild), HEIC-Ausweichweg über Pillow | — |
+| `test_ffmpeg_input.py` | ffmpeg/ffprobe nur mit den Demuxern der Video-Container (`FFMPEG_VIDEO_INPUT`) | `F1 F2` |
 
 ## 1. Pipeline-Steps
 
@@ -83,10 +127,10 @@
 - **IA04-01:** JPG/PNG/WebP → keine Konvertierung, `converted: false`
 - **IA04-02:** HEIC → temp JPEG erstellt, KI-Analyse erfolgreich
 - **IA04-03:** DNG/CR2/NEF/ARW → PreviewImage extrahiert als temp JPEG
-- **IA04-04:** GIF → Konvertierung versucht (convert nicht verfügbar), KI analysiert trotzdem direkt
+- **IA04-04:** GIF → erstes Bild über Pillow als temp JPEG (seit 3.0.1, `test_ia04_convert.py`)
 - **IA04-05:** TIFF → keine Konvertierung nötig, direkt analysierbar
-- **IA04-06:** Konvertierung fehlgeschlagen → Fehler gefangen (korruptes Video, fehlender convert)
-- **IA04-07:** Video mit VIDEO_THUMBNAIL_ENABLED = True → mehrere Thumbnails extrahiert
+- **IA04-06:** Konvertierung fehlgeschlagen → Fehler gefangen (z. B. korruptes Video)
+- **IA04-07:** Video mit `video.thumbnail_enabled` an (Einstellungen) → mehrere Thumbnails extrahiert (`video.thumbnail_frames`); aus → `converted: false, reason: video thumbnail disabled`
 - **IA04-08:** Video-Thumbnail: Dauer korrekt ermittelt, Frames gleichmässig verteilt
 - **IA04-09:** Video-Thumbnail: ffmpeg nicht verfügbar / Fehler → Fehler gefangen, `converted: false`
 - **IA04-10:** MOV Video → 5 Thumbnails extrahiert, KI-Analyse erfolgreich
@@ -96,7 +140,7 @@
 - **IA05-02:** Screenshot → `type: screenshot` (Statusleiste, Navigationsbar erkannt)
 - **IA05-03:** Internet-Bild → `type: sourceless` (generierte PNG/WebP/TIFF, : kein internet_image mehr)
 - **IA05-04:** KI-Backend nicht erreichbar → Fehler gefangen, Fallback-Werte gesetzt
-- **IA05-05:** Modul `ki_analyse` deaktiviert → IA-05 `status: skipped, reason: module disabled`
+- **IA05-05:** Beide KI-Module (`ki_analyse`, `ki_analyse_2`) deaktiviert → IA-05 `status: skipped, reason: not configured`
 - **IA05-06:** Metadata-Kontext (EXIF, Geo, Dateigrösse) wird an KI übergeben
 - **IA05-07:** Kategorien aus DB werden im Prompt übergeben
 - **IA05-08:** Statische Regel-Vorklassifikation wird der KI als Kontext mitgegeben: Persönliches Video")
@@ -114,7 +158,7 @@
 - **IA06-02:** Foto ohne Text (Smart-Modus) → OCR übersprungen (`type=personal, OCR nicht nötig`)
 - **IA06-03:** Smart-Modus: Screenshot → OCR ausgeführt
 - **IA06-04:** Always-Modus → OCR wird immer ausgeführt (auch für normale Fotos)
-- **IA06-05:** Modul `ocr` deaktiviert → IA-06 `status: skipped, reason: module disabled`
+- **IA06-05:** OCR im Set ausgeschaltet (`ProcessingSet.ocr_enabled`, kein globales Modul mehr) → IA-06 `status: skipped, reason: OCR im Set ausgeschaltet`
 
 ### IA-07: EXIF-Tags schreiben
 - **IA07-01:** AI-Tags werden als Keywords geschrieben
@@ -203,7 +247,7 @@
 - **PE-06:** Job Delete (POST /api/job/{key}/delete): eigene Exemplare über fileops in den Papierkorb (30 Tage), Immich-Assets bleiben in Immich, `original_path` wird nie angefasst; die Zeile bleibt mit Status `deleted` (Protokoll behält seinen Job, R-26). Job `queued`/`processing` → abgelehnt (JSON: 409)
 - **PE-07:** Duplikat erkannt → Pipeline stoppt nach IA-02, Finalizer laufen
 - **PE-08:** Korruptes Video → Warnungen, E-Mail-Benachrichtigung, kein Crash
-- **PE-09:** Job in "processing" nach Crash → max. 3 Retry-Versuche, danach Status "error" (MAX_RETRIES=3, retry_count in DB)
+- **PE-09:** Job in "processing" nach Crash → beim Start wieder eingereiht (`recovery.requeue_interrupted_jobs`), max. 3 Versuche, danach Status "error" (`MAX_RESUME_RETRIES = 3`, retry_count in DB)
 - **PE-10:** Retry-Counter wird bei jedem Neustart-Versuch hochgezählt und geloggt
 - **PE-11:** **Atomic Claim**: `run_pipeline` weigert sich, einen Job zu verarbeiten, der nicht im Status `queued` ist — verhindert Doppel-Ausführung
 - **PE-12:** **Atomic Claim**: 10 parallele `run_pipeline(same_id)`-Aufrufe → 9 brechen mit Log-Eintrag `already claimed by another caller — skipping` ab
@@ -225,13 +269,13 @@
 - **WEB-05:** KI-Backend URL, Modell, API-Key konfigurierbar
 - **WEB-06:** AI System-Prompt editierbar (Default-Fallback)
 - **WEB-07:** Geocoding Provider (Nominatim/Photon/Google) + URL
-- **WEB-08:** Inbox-Verzeichnisse: hinzufügen, bearbeiten, löschen
-- **WEB-09:** Pro Inbox: Pfad, Label, Ordner-Tags, Dry-Run, Immich, Aktiv
-- **WEB-10:** Immich URL + API-Key + Polling-Toggle
+- **WEB-08:** Verarbeitungs-Sets: anlegen, duplizieren, löschen; Bearbeiten im Set-Editor (Popup, `routers/processing_sets.py`, siehe 12g)
+- **WEB-09:** Pro Set: Verzeichnisse (Pfad, Label, Aktiv), Ordner-Optionen, Tag-Gruppen, Probelauf, OCR, Schreibmodus, Ziel (Ablage oder Immich), Immich Auto-Tagging — nicht mehr pro Verzeichnis
+- **WEB-10:** Immich URL + API-Key und Zugänge (`/settings/immich-accesses`); Auto-Tagging (Poll) pro Set
 - **WEB-11:** Ziel-Ablagen (library_categories): Key, Label, Pfad-Template, Immich-Archiv, Position (8 Kategorien verifiziert)
 - **WEB-12:** Sorting Rules: Medientyp-Filter (Alle/Bilder/Videos) in UI und Logik (8 Regeln mit media_type verifiziert)
 - **WEB-13:** pHash-Schwellwert konfigurierbar
-- **WEB-14:** OCR-Modus (Smart/Alle)
+- **WEB-14:** OCR an/aus und Modus (Smart/Alle) pro Set
 - **WEB-15:** Filewatcher Schedule (Kontinuierlich/Zeitfenster/Geplant/Manuell)
 - **WEB-16:** Sprache (DE/EN) und Theme (Dark/Light)
 - **WEB-17:** API-Keys verschlüsselt gespeichert
@@ -244,9 +288,9 @@
 - **WEB-22:** Lightbox: ESC oder Klick schliesst Overlay
 - **WEB-23:** EXIF-Daten für Immich-Assets via Immich API geholt
 - **WEB-24:** "Dieses behalten" Button auf allen Gruppenmitgliedern (nicht nur lokale)
-- **WEB-25:** "Dieses behalten" → volle Pipeline wird nachgeholt (KI, Tags, Sortierung/Immich)
-- **WEB-26:** "Dieses behalten" bei Immich-Gruppe → KI + Tags + Upload zu Immich (MA-2026-0073 → immich:5866e694...)
-- **WEB-27:** "Dieses behalten" bei lokaler Gruppe → KI + Tags + lokale Ablage
+- **WEB-25:** "Dieses behalten" auf ein Duplikat → `prepare_job_for_reprocess`: IA-03 … IA-06 vom Analyse-Spender übernommen (kein neuer KI-Lauf, WEB-48), IA-02 als `skipped` injiziert, IA-07 schreibt neu, IA-08 legt ab. Auf ein Original (`done`/`review`) → Tags, Ordner, Alben, Beschreibung direkt in Immich (`_apply_merge_in_immich`), kein neuer Lauf
+- **WEB-26:** "Dieses behalten" bei Immich-Gruppe → Tags + Upload zu Immich (US-5, US-6)
+- **WEB-27:** "Dieses behalten" bei lokaler Gruppe → Tags + lokale Ablage
 - **WEB-28:** Badge (ORIGINAL/EXAKT) ist klickbarer Link (Immich → öffnet Immich, lokal → Download)
 - **WEB-29:** Batch-Clean Quality → exakte + pHash-100% Duplikate, qualitätsbasiert (bester Score bleibt)
 - **WEB-30:** Immich-Duplikate: Thumbnail aus Immich, "In Immich ansehen"
@@ -255,7 +299,7 @@
 - **WEB-33b:** ⭐ Beste-Qualität-Badge auf dem Member mit dem höchsten Quality-Score
 - **WEB-34b:** ORIGINAL-Badge = ältester Job (niedrigste ID), nicht DB-Status
 - **WEB-35b:** Pagination mit Seitenzahlen + Dropdown statt Lazy-Loading
-- **WEB-36b:** Drei Buttons: Re-Evaluate Qualität / Batch-Clean (diese Seite) / Batch-Clean Alle
+- **WEB-36b:** Buttons: Re-Evaluate Qualität / Batch-Clean (diese Seite) / Batch-Clean Alle; je Gruppe „Alle löschen“ (`/api/duplicates/delete-group`, seit 3.8.3, US-36)
 - **WEB-37b:** Batch-Clean merged Metadaten (GPS, Datum, Keywords, Description) von schlechteren
 - **WEB-38b:** Batch-Clean promoted Duplikate: Analyse-Steps kopiert, reprocess + IA-07/08
 - **WEB-39b:** "Dieses behalten" merged Metadaten, bevor die Spender in den Papierkorb gehen
@@ -327,8 +371,8 @@
 - **IM-08:** JPG nach Immich hochgeladen (mit GPS/Tags)
 - **IM-09:** Immich: Alle Tags korrekt zugewiesen (auch bereits existierende Tags, HTTP 400 Handling)
 - **IM-10:** Cross-Mode Duplikat: Dateiablage → Immich erkannt
-- **IM-11:** Poller: Assets mit `deviceId == "MediaAssistant"` werden übersprungen (kein Self-Download)
-- **IM-12:** Poller: Assets mit anderem `deviceId` (z.B. Handy-Upload) werden verarbeitet
+- **IM-11:** Poller überspringt MAs eigene Uploads: Immich 3.x über das Register (`file_copies`/`asset_refs`), eine offene Upload-Absicht und das Upload-Metadatum `mediaassistant` (`inputs/immich.py`); Immich 2.x zusätzlich über `deviceId == "MediaAssistant"` (US-4)
+- **IM-12:** Poller: fremde Assets (z. B. Handy-Upload) werden eingereiht und verarbeitet (US-3)
 - **IM-13:** Poller + Inbox Race-Condition: Datei wird aus Inbox hochgeladen, Poller läuft gleichzeitig → kein Phantom-Duplikat
 - **IM-14:** Shared-Asset Duplikat: Inbox-Job und Poller-Job referenzieren dieselbe immich_asset_id → Keep/Batch-Clean löscht Asset NICHT aus Immich
 - **IM-15:** Nach Keep auf Shared-Asset: Asset existiert noch in Immich (API-Verify)
@@ -339,12 +383,13 @@
 - **FMT-02:** PNG — Verarbeitung + KI + Tags schreiben (test_landscape.png → internet_image/sourceless)
 - **FMT-03:** HEIC — Konvertierung + KI + Tags schreiben
 - **FMT-04:** WebP — Verarbeitung + KI (test_image.webp → internet_image/sourceless)
-- **FMT-05:** GIF — KI direkt analysiert (convert nicht verfügbar, aber Pipeline läuft weiter)
+- **FMT-05:** GIF — erstes Bild über Pillow als temp JPEG für die KI (`test_ia04_convert.py`)
 - **FMT-06:** TIFF — Verarbeitung + KI + Tags schreiben (test_image.tiff → internet_image/sourceless)
 - **FMT-07:** DNG — PreviewImage für KI + pHash, Tags schreiben, grosse Dateien (25–97MB)
 - **FMT-08:** MP4 — Video erkannt, ffprobe-Metadaten, Thumbnails, KI, Tags schreiben, korrekt sortiert
 - **FMT-09:** MOV — Video erkannt, ffprobe, 5 Thumbnails, KI, Tags, korrekt sortiert
 - **FMT-10:** Nicht unterstütztes Format (.txt) → vom Filewatcher ignoriert (SUPPORTED_EXTENSIONS Filter)
+- **FMT-11:** Weitere Videos (`.mts`, `.m2ts`, `.wmv`, `.webm`, Liste `inputs/common.py` `VIDEO_EXTENSIONS`) — eingelesen, ffprobe, Bilder für die KI, Video-pHash; nicht beschreibbar: Sidecar bzw. Tags über die Immich-API, Datei unverändert (US-41, `test_ffmpeg_input.py` F1)
 
 ## 7. Edge Cases
 
@@ -365,7 +410,7 @@
 ## 8. Security
 
 - **SEC-01:** Path Traversal: EXIF country `../../etc` → sanitisiert zu `__etc`, bleibt in Bibliothek
-- **SEC-02:** Path Traversal: `_validate_target_path` blockiert `/library/../etc` mit ValueError
+- **SEC-02:** Path Traversal: `file_operations.validate_target_path` blockiert `/library/../etc` mit ValueError
 - **SEC-03:** Path Traversal: Normaler EXIF-Wert wird durchgelassen
 - **SEC-04:** Immich Filename: `../../etc/passwd` → `os.path.basename` → `passwd`
 - **SEC-05:** Immich Filename: Leerer Name → Fallback auf `asset_id.jpg`
@@ -388,8 +433,8 @@
 
 - **NT-01:** Photon-Provider (erfordert Photon-Server)
 - **NT-02:** CR2/NEF/ARW Formate (keine Testdateien vorhanden)
-- **NT-03:** Immich Polling (erfordert Upload via Immich Mobile App)
-- **NT-04:** Immich Replace (erfordert Polling-Aktivierung + neues Asset)
+- ~~**NT-03:** Immich Polling~~ — getestet: US-3 (Handy-Upload über die API simuliert), US-4, `test_sets_e2e.py` S-US12
+- ~~**NT-04:** Immich Replace~~ — getestet: US-16 (Variante „Datei ersetzen“), `test_fileops_immich.py`
 - **NT-05:** Container-Neustart während Verarbeitung (risikobehaftet)
 - **NT-06:** HEIC Lightbox (erfordert Browser-Test)
 - **NT-07:** ffprobe nicht verfügbar (fest im Container installiert)
@@ -437,7 +482,7 @@
 
 ### Synology-spezifisch
 
-- **EX-25:** `@eaDir` Verzeichnis → korrekt ignoriert (`_SKIP_DIRS` in filewatcher.py)
+- **EX-25:** `@eaDir` Verzeichnis → korrekt ignoriert (`_SKIP_DIRS` in `inputs/common.py`)
 - **EX-26:** `.DS_Store` Datei → ignoriert (keine unterstützte Extension)
 - **EX-27:** `Thumbs.db` Datei → ignoriert (keine unterstützte Extension)
 - **EX-28:** Versteckte Datei (`.hidden_photo.jpg`) → wird verarbeitet (korrekt, versteckte Dateien mit gültiger Extension sind gültige Eingaben)
@@ -480,7 +525,7 @@ Fehlermeldung produziert, oder Datei wie spezifiziert ignoriert).
 - **LIM-03:** Leere Ordner — Werden nur aufgeräumt wenn `folder_tags` aktiv ist
 - **LIM-04:** SMTP leerer Wert — JSON-encoded leerer String `""` wird nicht als "nicht konfiguriert" erkannt
 - **LIM-05:** `...jpg` Dateiname — `os.path.splitext("...jpg")` gibt keine Extension → still ignoriert
-- **LIM-06:** Max-Retry nur bei Start — `retry_count > MAX_RETRIES` Check nur beim Container-Start, nicht im laufenden Betrieb
+- **LIM-06:** Max-Retry — beim Start zählt `recovery.requeue_interrupted_jobs` die Neustarts (`MAX_RESUME_RETRIES = 3`); im laufenden Betrieb gibt der Hänger-Wächter (`worker.recover_stale_jobs`) einen Job nach `STALE_MAX_RETRIES = 3` Zeitüberschreitungen auf
 - **LIM-07:** Externe Datei-Race — Wenn ein **externer** Prozess eine Inbox-Datei mid-pipeline löscht/ersetzt (z.B. iCloud re-sync), wird der entsprechende ExifTool/upload_asset/safe_move-Fehler direkt durchgereicht — der atomic claim schützt nur vor *internen* Doppel-Verarbeitungen, nicht vor externen Filesystem-Eingriffen
 
 ## 12b. Folder-Tags & Album-Propagation (FTAG)
@@ -634,9 +679,18 @@ Fehlermeldung produziert, oder Datei wie spezifiziert ignoriert).
 > soll, und keine Änderung darf ohne bestätigte Vorschau passieren.
 > Getestet gegen eine echte Immich-Instanz und echte XMP-Dateien —
 > Zählungen und Blätterlogik lassen sich mit Attrappen nicht prüfen.
->
-> **Noch kein automatisiertes Skript** — bisher Handarbeit,
-> siehe Issue #44 (Gitea).
+
+Die Werkzeuge im Register „Werkzeuge“ (`/tools`) und ihre Tests:
+
+| Werkzeug | Code | Test |
+|---|---|---|
+| Tag-Aufräumen (Löschen nach Muster) | `routers/tools.py` `/tools/tags/*` | **kein automatisiertes Skript** — Handarbeit (TOOL-S/R/C/P unten, Issue #44) |
+| Schreibweisen zusammenführen | `routers/tools.py` `/tools/merge/*`, `tag_spelling.py` | `test_tag_merge.py` K (Schlüssel, Reparatur-Regeln), S (Vorschau, Umlaut-Fälle durch die KI, Reparatur, Übersetzung), A (Ausführen, gemerkte Ausnahmen), R (Routen ohne Vorschau), L (Sprache der Inhalte), P (flache Ortsnamen in den Ortsbaum), D (schon gelöschtes Tag, verspätete Antwort); US-33, US-35 |
+| Leere Tags löschen | `routers/tools.py` `/tools/empty/*`, `tag_groups_migration.empty_tags` | `test_tag_merge.py` E |
+| Tags in Gruppen umstellen | `routers/tools.py` `/tools/groups/*`, `tag_groups_migration.py` | `test_tag_groups.py` m, US-22 |
+| Papierkorb (Wiederherstellen) | `routers/history.py` `/tools/papierkorb` | `test_history_view.py` |
+| Bestandsprüfung | `routers/history.py` `/tools/bestand` | `test_history_view.py` |
+| Alte Ablage aufräumen | `routers/archive.py` `/tools/ablage`, `archive_check.py` | `test_archive.py` P C D G F X, US-43 |
 
 **Löschen nach Muster**
 
@@ -695,11 +749,14 @@ Fehlermeldung produziert, oder Datei wie spezifiziert ignoriert).
 - **DIAG-R1:** `?logs=N` begrenzt die Zeilenzahl, Obergrenze greift
 - **DIAG-R2:** `?level=ERROR` filtert nach Stufe
 - **DIAG-R3:** `?job=MA-…` liefert die Historie eines Jobs
-- **DIAG-R4:** Report enthält Version, Pipeline-Zustand, Modul-Zustände, Einstellungen, Job-Zahlen, Immich- und KI-Probe, Inboxen
+- **DIAG-R4:** Report enthält Version, Pipeline-Zustand, Modul-Zustände, Einstellungen, Job-Zahlen, Immich- und KI-Probe (mit `ai.set_aside`: von der Ausfallsicherung beiseitegestellte Backends), Inboxen, `maintenance` (laufende bzw. letzte Wartung oder Werkzeug), `archive` (Zusammenfassung „Alte Ablage“), `process` (CPU, Speicher, Threads, Anfragen der letzten Minuten)
+- **DIAG-R5:** `?task=<name>` liefert die gespeicherten Ergebnisse einer Wartung bzw. eines Werkzeugs (auch `?task=archive`); `?status=<status>&since=<ISO-Datum>` die Jobs eines Status seit einem Datum (`test_maintenance_results.py`)
+- **DIAG-R6:** `?profile=<Sekunden>` (höchstens 30) misst CPU pro Thread, Stacks und SQL-Anweisungen; nur eine Messung gleichzeitig (`test_idle_load.py` D)
+- **DIAG-R7:** Kein Aufruf startet Prüfen oder Löschen der alten Ablage; deren Routen sind mit dem Token allein nicht erreichbar (`test_archive.py` G)
 
 ## 12g. Verarbeitungs-Sets (SET)
 
-> Umbau v2.33.0. Migration: `backend/test_sets_migration.py`.
+> Umbau, ausgeliefert mit v3.0.0. Migration: `backend/test_sets_migration.py`.
 > End-to-End: `backend/test_sets_e2e.py`. API/Oberfläche: Einstellungen.
 
 **Migration**
@@ -835,77 +892,97 @@ Duplikat-Ordner verschoben. Die Qualitäts-Auswahl passiert im UI
 
 ## 14. Test-Matrix — Vollständige Coverage-Karte
 
-> Vollständige Coverage-Karte aller Code-Pfade, die `run_pipeline` oder
-> `prepare_job_for_reprocess` auslösen — von der ersten Erkennung einer
-> neuen Datei (Filewatcher, Immich-Poller) bis zum manuellen Retry und
-> Duplikat-Review. Pro Szenario: Eingangs-Bedingungen, erwartetes
-> Verhalten, automatisierter Test (oder explizit markierte Lücke).
+> Coverage-Karte aller Code-Pfade, die einen Job in die Warteschlange
+> bringen oder `prepare_job_for_reprocess` auslösen — von der ersten
+> Erkennung einer neuen Datei (Inbox-Scan, Immich-Poller) bis zum
+> manuellen Retry, Neu ausführen und Duplikat-Review. Pro Szenario:
+> Eingangs-Bedingungen, erwartetes Verhalten, automatisierter Test (oder
+> explizit markierte Lücke).
 >
 > Diese Matrix ist eine **strukturelle Ergänzung** zu den älteren
 > Sektionen 1–13: wo die Sektionen 1–12 die Tests **per Pipeline-Step**
 > auflisten, kartografiert Sektion 14 die Tests **per Code-Pfad** durch
-> die Pipeline-Entry-Points. Beide Sichten sind komplementär.
+> die Pipeline-Entry-Points. Beide Sichten sind komplementär. Die
+> E2E-User-Stories (Abschnitt 15) gehen quer durch alle Entry-Points.
 >
-> **Test-Skripte:**
+> **Test-Skripte** (vollständige Liste unter „Wie ausführen“):
+> - [`backend/test_e2e_user_stories.py`](backend/test_e2e_user_stories.py)
+> — E2E-User-Stories, Release-Gate (`US-…`)
 > - [`backend/test_retry_file_lifecycle.py`](backend/test_retry_file_lifecycle.py)
 > — Retry/Reprocess-Lifecycle gegen echtes Immich (sidecar+direct,
 > immich+file-storage, error+warning, missing-file)
 > - [`backend/test_duplicate_fix.py`](backend/test_duplicate_fix.py)
 > — Duplikat-Fix #38 + Race-Conditions für `run_pipeline`/`retry_job`
+> - [`backend/test_immich_dedup.py`](backend/test_immich_dedup.py)
+> — Duplikat-Auflösung gegen echtes Immich (D6 … D14)
+> - [`backend/test_sets_e2e.py`](backend/test_sets_e2e.py)
+> — Verarbeitungs-Sets (Checks `S-…`)
 > - [`backend/test_testplan_final.py`](backend/test_testplan_final.py)
 > — TESTPLAN.md Sektion 1-12 (Formate, Web, Filewatcher, Security,
 > Performance, Edge Cases, Stress)
-> - [`backend/test_ai_backends.py`](backend/test_ai_backends.py)
-> — AI-Backend-Loadbalancer
 
 ### Achsen
 
 | Achse | Werte | Bedeutung |
 |---|---|---|
-| **Entry-Point** | filewatcher (Inbox-Scan) / filewatcher (Immich-Poller) / filewatcher (Startup-Resume) / retry_job / reset_job_for_retry / duplicates.review / duplicates.not-duplicate / `move_file=False` | wer löst `run_pipeline` bzw. `prepare_job_for_reprocess` aus |
-| **Storage** | Immich / File-Storage | `use_immich=True/False` → IA-08-Branch |
-| **Write-Mode** | direct / sidecar | `metadata.write_mode` → EXIF-in-Datei vs `.xmp`-Sidecar |
-| **Source** | Inbox / Immich-Poller | `source_label`, prägt `original_path`-Prefix |
-| **File-Type** | image (JPG/PNG/HEIC/GIF/WebP/RAW) / video (MP4/MOV/MKV/...) | beeinflusst IA-04 (Convert/Frame-Extract), IA-06 (OCR), IA-08 (Kategorie photo vs video) |
+| **Entry-Point** | Inbox-Scan / Immich-Poller / Startup-Resume / Retry / Retry-All / CSV-Retry / Duplikat „Behalten“ bzw. Batch-Clean / „Kein Duplikat“ / Neu ausführen / `move_file=False` | wer den Job einreiht bzw. `prepare_job_for_reprocess` auslöst (Tabelle unten) |
+| **Storage** | Immich / File-Storage | Ziel des Sets (`ProcessingSet.target_mode`, im Job `use_immich`) → IA-08-Branch |
+| **Write-Mode** | direct / sidecar | `ProcessingSet.metadata_write_mode` → EXIF-in-Datei vs `.xmp`-Sidecar |
+| **Source** | Inbox / Immich-Poller | `source_label`, prägt `original_path`-Prefix (`immich-pending:<id>` bis zum Download) |
+| **File-Type** | image (JPG/PNG/HEIC/GIF/WebP/RAW) / video (MP4/MOV/MKV/MTS/…) | beeinflusst IA-04 (Convert/Frame-Extract), IA-06 (OCR), IA-07 (beschreibbar oder Sidecar/API), IA-08 (Kategorie photo vs video) |
 | **EXIF-Status** | mit EXIF / ohne EXIF / korrupt | beeinflusst IA-01-Erfolg, IA-08-Default-Kategorie |
 | **GPS-Status** | mit GPS / ohne GPS | beeinflusst IA-03-Geocoding, Album-Tags, Pfad-Templates |
 | **Pre-Retry-Status** (nur Retry-Pfad) | done+Warnungen / error / duplicate | aus welchem Job-Zustand kommt der Retry |
 | **Pre-Retry-File-Location** (nur Retry-Pfad) | inbox / library / library/error / library/duplicates / `/tmp/ma_immich_*` / nowhere | wo liegt die Datei beim Retry-Klick |
-| **immich_asset_id gesetzt** | yes / no | beeinflusst IA-08-Branch (webhook vs upload) und IA-10-Cleanup |
-| **Sorting Rule** | match / kein match / "skip"-Rule | IA-08 entscheidet Kategorie statisch vor KI-Override |
-| **dry_run** | on / off | IA-08 macht Move/Upload oder nur Report |
-| **Module aktiviert** | ki_analyse, geocoding, ocr, ordner_tags, smtp, filewatcher, immich (jeweils on/off) | überspringt einzelne Steps |
+| **immich_asset_id gesetzt** | yes / no | beeinflusst IA-08-Branch (Asset aktualisieren bzw. ersetzen vs. hochladen) und IA-10-Cleanup |
+| **Sorting Rule** | match / kein match / "skip"-Rule | IA-08 entscheidet Kategorie statisch vor KI-Override; „skip“ schon nach IA-01 (`executor._early_skip`) |
+| **dry_run** | on / off | Probelauf des Sets: IA-08 macht Move/Upload oder nur Report |
+| **Module aktiviert** | global: ki_analyse, ki_analyse_2, geocoding, duplikat_erkennung, smtp, filewatcher, immich; pro Set: OCR, Ordner-Optionen, Tag-Gruppen | überspringt einzelne Steps |
 
 ### Entry-Points im Code
 
-| # | Entry | Datei:Zeile | Auslöser |
+Alle Entry-Points setzen den Job nur auf `queued`. Die Pipeline startet
+ausschliesslich der Worker (`worker.pipeline_worker` → `_run_job` →
+`run_pipeline`); er lädt das Original eines Immich-Jobs erst beim Start
+(`worker.fetch_immich_source`). Der Taktgeber `filewatcher.start_filewatcher`
+ruft die Eingänge der aktiven Sets auf und verarbeitet selbst nichts.
+
+| # | Entry | Code | Auslöser |
 |---|---|---|---|
-| 1 | Filewatcher Inbox-Scan → `_create_job_safe` → `run_pipeline` | `filewatcher.py:236`, `:264` | neue Datei in `/inbox/...` (continuous oder scheduled) |
-| 2 | Filewatcher Immich-Poller → `_create_job_safe` → `run_pipeline` | `filewatcher.py:365`, `:379` | neues Asset in Immich (`immich.poll_enabled=true`) |
-| 3 | Filewatcher Startup-Resume | `filewatcher.py:505` | Container-Start: Jobs in `status='processing'` von Vorlauf werden requeued (max 3 retries) |
-| 4 | `retry_job(jid)` | `pipeline/__init__.py:440` | UI-Button "Retry" pro Job (`POST /api/job/{key}/retry`) |
-| 5 | `_bulk_reset_errors_in_background` → `reset_job_for_retry(jid)` | `routers/api.py:54`, `pipeline/__init__.py:334` | UI "Retry-All" für alle Error-Jobs (`POST /api/jobs/retry-all-errors`) |
-| 6 | `prepare_job_for_reprocess` aus `routers/duplicates.py:789` | `routers/duplicates.py:789` | "Behalten" im Duplikat-Review (`/api/duplicates/review`) |
-| 7 | `prepare_job_for_reprocess` aus `routers/duplicates.py:837` | `routers/duplicates.py:837` | "Kein Duplikat" im Duplikat-Review (`/api/duplicates/not-duplicate`) |
-| 8 | `move_file=False`-Variante | `pipeline/reprocess.py:211` | derzeit **keine Aufrufer** im Code (für tag_cleanup vorgesehen, issue #42) |
+| 1 | Inbox-Scan | `inputs/inbox.py` `scan_set` → `inputs/common.py` `create_job_safe` | neue Datei in einem Verzeichnis eines aktiven Sets (Zeitplan des Sets) |
+| 2 | Immich-Poller (Auto-Tagging) | `inputs/immich.py` `poll_set` → `create_job_safe` mit `original_path = immich-pending:<id>`, kein Download | neues Asset in Immich; Set mit `immich_input` und `immich_poll` an, Modul `immich` an |
+| 3 | Startup-Resume | `recovery.requeue_interrupted_jobs` (`processing` → `queued`, max. `MAX_RESUME_RETRIES = 3`); davor `recovery.reconcile_file_operations` | Start der App: Jobs in `status='processing'` vom Vorlauf |
+| 4 | Retry pro Job | `POST /api/job/{key}/retry` (`retry_job_endpoint`) → `pipeline.reset_job_for_retry` (atomar `error → processing → queued`) | Knopf „Retry“ pro Job |
+| 5 | Retry-All | `POST /api/jobs/retry-all-errors` / `retry-all-warnings` → `reset_job_for_retry` je Job, nacheinander im Hintergrund (`_bulk_reset_errors_in_background`) | Knöpfe „Alle Fehler retry“ / „Alle Warnungen retry“ (Verarbeitungs-Log) |
+| 6 | CSV-Retry | `inputs/csv_retry.py` `scan_csv_retry` → `reset_job_for_retry` je eindeutigem Treffer | CSV mit `filename`-Spalte in `/app/data/csv-retry/` |
+| 7 | Duplikat „Behalten“ / Batch-Clean | `POST /api/duplicates/keep` (`keep_file`), `POST /api/duplicates/batch-clean-quality` → `_resolve_duplicate_group` → `prepare_job_for_reprocess` für ein behaltenes Duplikat | Duplikat-Seite |
+| 8 | „Kein Duplikat“ | `POST /api/duplicates/not-duplicate` (`not_duplicate`) → `_take_out_of_group` → `prepare_job_for_reprocess` | Duplikat-Seite |
+| 9 | Neu ausführen | `POST /api/reruns` → `reruns.create`; `reruns.feeder` → `pipeline/rerun.py` `prepare` (atomar `done\|review → processing → queued`, höchstens die Hälfte der Job-Plätze) | Job-Seite bzw. Auswahl in der Job-Liste |
+| 10 | Wartung „hängende behaltene Duplikate“ | `POST /api/jobs/cleanup-stuck-duplicate-winners` → `prepare_job_for_reprocess` (nur mit geprüfter lokaler Kopie) | Wartung |
+| 11 | `move_file=False`-Variante | `prepare_job_for_reprocess(..., move_file=False)` | derzeit **keine Aufrufer** im Code (für tag_cleanup vorgesehen, issue #42) |
+
+Kein Pipeline-Lauf, aber Teil der Duplikat-Seite: `POST /api/duplicates/delete-all`
+(`delete_duplicate`, ein einzelnes Duplikat, nur API) und
+`POST /api/duplicates/delete-group` (`delete_group`, Knopf „Alle löschen“) —
+Exemplare in den Papierkorb, Jobs auf `deleted` (US-36, `test_immich_dedup.py` D14).
 
 ### Test-Matrix: Normal Pipeline Flows (Entry 1+2+3)
 
-Erste Verarbeitung einer neuen Datei. Status startet `queued`, läuft IA-01..IA-11 sequenziell. **Glücklicher Pfad und alle Verzweigungen**.
+Erste Verarbeitung einer neuen Datei. Status startet `queued`, der Worker startet die Pipeline: IA-01 … IA-11 nach den Abhängigkeiten in `pipeline/registry.py`, IA-03 als Seiten-Task neben IA-04 (`pipeline.parallel_modules`, Standard an). **Glücklicher Pfad und alle Verzweigungen**.
 
 #### N1-Serie: Inbox → Immich
 
-Die häufigste Live-Konstellation. Filewatcher findet Datei in `/inbox/`,
-erstellt Job (`use_immich=True`, `source_label='Default Inbox'`),
-Pipeline läuft, IA-08 lädt nach Immich hoch und löscht die Inbox-Kopie.
+Die häufigste Live-Konstellation. Der Inbox-Scan reiht die Datei ein (Set
+mit Ziel Immich), der Worker startet die Pipeline, IA-08 lädt nach Immich
+hoch und legt die Inbox-Kopie in den Papierkorb des Sets.
 
 | # | File-Type | EXIF | GPS | Write-Mode | Erwartet | Test-Status |
 |---|---|---|---|---|---|---|
-| N1.1 | JPG (Kamera, voll) | ✓ | ✓ | direct | done, target=`immich:`, alle Tags+Geo geschrieben | ✅ `test_testplan_final.py` Sektion 1+6 |
+| N1.1 | JPG (Kamera, voll) | ✓ | ✓ | direct | done, target=`immich:`, alle Tags+Geo geschrieben | ✅ US-1, `test_testplan_final.py` Sektion 1+6 |
 | N1.2 | HEIC (iPhone) | ✓ | ✓ | direct | wie N1.1, plus IA-04 HEIC→JPG-Konvertierung für KI | ✅ `test_testplan_final.py` (wenn `__test_heic.HEIC` verfügbar) |
-| N1.3 | HEIC (iPhone) | ✓ | ✓ | sidecar | wie N1.2, aber IA-07 schreibt `.xmp`-Sidecar statt EXIF, IA-08 lädt `.xmp` mit hoch | ⚠️ **Lücke** (sidecar+Inbox-First-Run nicht explizit getestet — nur indirekt im Retry-Test) |
+| N1.3 | HEIC (iPhone) | ✓ | ✓ | sidecar | wie N1.2, aber IA-07 schreibt `.xmp`-Sidecar statt EXIF, IA-08 lädt `.xmp` mit hoch | ⚠️ teilweise: Sidecar-Modus Inbox → Immich in US-41 (Videos); HEIC im Sidecar-Modus nur im Retry-Test |
 | N1.4 | PNG (Screenshot) | – | – | direct | done, Kategorie=screenshot, EXIF-leer, ggf. OCR-Tags | ✅ `test_testplan_final.py` Sektion 1+6 |
-| N1.5 | GIF | – | – | direct | done, IA-04 macht GIF[0]→JPG für KI | ✅ `test_testplan_final.py` |
+| N1.5 | GIF | – | – | direct | done, IA-04 macht GIF[0]→JPG für KI | ✅ `test_testplan_final.py`, `test_ia04_convert.py` |
 | N1.6 | DNG/RAW (Kamera) | ✓ | ggf | direct | done, IA-04 extrahiert PreviewImage via ExifTool | ✅ `test_testplan_final.py` |
 | N1.7 | TIFF | ✓ | ggf | direct | done | ✅ `test_testplan_final.py` |
 | N1.8 | WebP | – | – | direct | done | ✅ `test_testplan_final.py` |
@@ -915,51 +992,57 @@ Pipeline läuft, IA-08 lädt nach Immich hoch und löscht die Inbox-Kopie.
 | N1.12 | JPG ohne EXIF (Messenger-Bild) | – | – | direct | done, Kategorie=`sourceless` (oder `screenshot` je nach KI), `has_exif=false` | ✅ `test_testplan_final.py` |
 | N1.13 | UUID-Filename (WhatsApp `[0-9a-f]{8}-...jpg`) | – | – | direct | done, Sorting-Rule für WhatsApp greift falls konfiguriert | ✅ `test_testplan_final.py` Sektion 7 |
 | N1.14 | JPG mit EXIF aber ohne GPS | ✓ | – | direct | done, IA-03 geocoding skipped, kein Geo-Album | ⚠️ **Lücke** (nicht explizit isoliert) |
-| N1.15 | Korrupte Datei (z.B. 0-Byte) | – | – | direct | status=error, IA-01 ExifTool-Fehler, file → `/library/error/`, `.log` daneben | ✅ `test_duplicate_fix.py` Test 7+8 (indirekt), `test_testplan_final.py` Sektion 2 |
+| N1.15 | Korrupte Datei (z.B. 0-Byte) | – | – | direct | status=error, IA-01 ExifTool-Fehler, file → `<Basis-Pfad des Sets>/error/`, `.log` daneben | ✅ `test_duplicate_fix.py` Test 7+8 (indirekt), `test_testplan_final.py` Sektion 2 |
+| N1.16 | MTS / M2TS / WMV / WebM | ✓ | ggf | sidecar / direct | eingelesen (das `.THM` daneben nicht), IA-04 Bilder für die KI, Video-pHash; Sidecar-Modus: Sidecar; direkter Modus: Tags und Beschreibung über die Immich-API, Datei unverändert | ✅ US-41 |
 
-#### N2-Serie: Inbox → File-Storage (use_immich=False)
+#### N2-Serie: Inbox → File-Storage (Set mit Ziel Ablage)
 
-Selbe Inbox-Detection, aber `use_immich=False`. IA-08 verschiebt nach `/library/<kategorie>/<jahr>/<jahr-monat>/`.
+Selbe Inbox-Detection, aber das Set legt in der Ablage ab. IA-08 verschiebt (`fileops.move`) in den Basis-Pfad des Sets nach der Pfad-Vorlage der Kategorie, z. B. `<Basis-Pfad>/photos/<jahr>/<jahr-monat>/`.
 
 | # | File-Type | EXIF | Write-Mode | Erwartet | Test-Status |
 |---|---|---|---|---|---|
-| N2.1 | JPG | ✓ | direct | done, target=`/library/photos/2024/2024-03/X.jpg` | ⚠️ **Lücke** (file-storage first-run nicht direkt getestet — nur Retry-Variante R3) |
-| N2.2 | HEIC | ✓ | sidecar | done, target=`/library/photos/.../X.HEIC` + `X.HEIC.xmp` daneben | ⚠️ **Lücke** (nur als Retry-Variante R4 getestet) |
+| N2.1 | JPG | ✓ | direct | done, target=`/library/photos/2024/2024-03/X.jpg` | ✅ US-2 (Schreibmodus des ersten Sets) |
+| N2.2 | HEIC | ✓ | sidecar | done, target=`/library/photos/.../X.HEIC` + `X.HEIC.xmp` daneben | ⚠️ teilweise: Sidecar daneben in US-41 (M2TS in die Ablage); HEIC nur als Retry-Variante R4 |
 | N2.3 | MP4 | ✓ | direct | done, target=`/library/videos/...` | ⚠️ **Lücke** |
 | N2.4 | JPG ohne EXIF | – | direct | done, target=`/library/sourceless/...` | ⚠️ **Lücke** |
 
 #### N3-Serie: Immich-Poller → Pipeline (Entry 2)
 
-Immich-Poller (`immich.poll_enabled=true`) lädt neue Assets aus Immich
-ins eigene Tempdir `/tmp/ma_immich_xxx/`, erstellt Job mit
-`source_label='Immich'`, `use_immich=True`, `immich_asset_id=<id>`.
+Der Poller (`poll_set`, Set mit `immich_poll`) reiht nur ein: Job mit
+`source_label='Immich'`, `immich_asset_id=<id>`, `original_path =
+immich-pending:<id>`. Der Worker lädt das Original beim Start des Jobs in ein
+eigenes Tempdir `/tmp/ma_immich_xxx/` (`worker.fetch_immich_source`); gleicher
+Inhalt für denselben Zugang schon verarbeitet → `skipped`.
 
-Pipeline läuft, IA-08 nimmt **webhook-Branch** (line 443: `if job.immich_asset_id:`)
-weil Asset schon existiert. Direct-Mode: re-upload als neuer Asset, alten löschen.
-Sidecar-Mode: nur tags via API, kein Datei-Upload.
+IA-08 arbeitet auf dem vorhandenen Asset: hält es denselben Inhalt (Sidecar-Modus,
+Datei von IA-07 unverändert) → nur Tags, Alben, Beschreibung über die API; sonst
+`fileops.replace` — neues Asset, das alte in den Papierkorb von Immich. IA-10
+räumt das Tempdir weg.
 
 | # | File-Type | Write-Mode | IA-08-Branch | Erwartet | Test-Status |
 |---|---|---|---|---|---|
-| N3.1 | JPG | direct | webhook+upload | done, neuer asset_id, alter gelöscht, IA-10 räumt `/tmp/ma_immich_xxx/` weg | ❌ **Lücke** |
-| N3.2 | JPG | sidecar | webhook+tag-only | done, asset_id unverändert, nur Immich-Tags neu, IA-10 räumt Tempdir | ❌ **Lücke** |
-| N3.3 | HEIC | direct | webhook+upload | wie N3.1 | ❌ **Lücke** |
-| N3.4 | HEIC | sidecar | webhook+tag-only | wie N3.2 | ❌ **Lücke** |
-| N3.5 | MOV (Video) | direct | webhook+upload | done | ❌ **Lücke** |
+| N3.1 | JPG | direct | replace | done, neuer asset_id, alter im Papierkorb von Immich, IA-10 räumt `/tmp/ma_immich_xxx/` weg | ✅ US-3 deckt JPG im Schreibmodus des ersten Sets ab (N3.1 oder N3.2); `test_sets_e2e.py` S-US12 |
+| N3.2 | JPG | sidecar | tag-only | done, asset_id unverändert, nur Immich-Tags neu, IA-10 räumt Tempdir | siehe N3.1 |
+| N3.3 | HEIC | direct | replace | wie N3.1 | ❌ **Lücke** |
+| N3.4 | HEIC | sidecar | tag-only | wie N3.2 | ❌ **Lücke** |
+| N3.5 | MOV (Video) | direct | replace | done | ❌ **Lücke** |
+| N3.6 | eigener Upload von MA | – | – | Poller überspringt ihn (Register, offene Upload-Absicht, Metadatum `mediaassistant`) | ✅ US-4 |
+| N3.7 | Neustart während eines Immich-Jobs | – | – | Tempdir weg, Startup-Resume reiht ein, Worker lädt erneut, Job fertig | ✅ `test_sets_e2e.py` S-US13 |
 
 #### N4-Serie: Modul-Variationen (orthogonal)
 
-Pipeline läuft normal, aber einzelne Module sind aus.
+Pipeline läuft normal, aber einzelne Module bzw. Set-Optionen sind aus.
 
 | # | Modul aus | Effekt | Test-Status |
 |---|---|---|---|
 | N4.1 | `ki_analyse` | IA-05 skipped, Klassifikation rein über statische Sorting Rules + EXIF | ⚠️ **Lücke** |
 | N4.2 | `geocoding` | IA-03 skipped, keine Geo-Tags, kein Geo-Album | ⚠️ **Lücke** |
-| N4.3 | `duplikat_erkennung` | IA-02 läuft nur als Hash-Check ohne pHash, alles passiert | ⚠️ **Lücke** |
-| N4.4 | `ocr` | IA-06 skipped | ⚠️ **Lücke** |
-| N4.5 | `ordner_tags` (per Inbox) | IA-08 erstellt kein Album aus Inbox-Subfolder-Pfad | ⚠️ **Lücke** |
+| N4.3 | `duplikat_erkennung` | IA-02 skipped (`module disabled`), keine Duplikat-Prüfung; der Ordner wird trotzdem festgehalten | ⚠️ **Lücke** |
+| N4.4 | OCR im Set aus (`ocr_enabled`) | IA-06 skipped (`OCR im Set ausgeschaltet`) | ⚠️ **Lücke** |
+| N4.5 | Ordner-Optionen des Sets aus (`folder_tag_mode = none`, `folder_albums` aus) | keine Ordner-Tags, kein Album aus dem Inbox-Unterordner | ⚠️ **Lücke** (eingeschaltet: US-10, `test_folder_structure.py`) |
 | N4.6 | `smtp` | IA-09 skipped (kein Mail-Versand), `sent=false` im step_result | ✅ Default in dev |
 | N4.7 | `immich` (komplett aus) | `use_immich=True`-Jobs scheitern oder fallen auf File-Storage zurück | ⚠️ **Lücke** |
-| N4.8 | beide AI-Backends aus (`ki_analyse` + `ki_analyse_2`) | IA-05 skipped, kein Auto-Pause | ⚠️ **Lücke** |
+| N4.8 | beide AI-Backends aus (`ki_analyse` + `ki_analyse_2`) | IA-05 skipped (`not configured`), kein Auto-Pause | ⚠️ **Lücke** |
 
 #### N5-Serie: Spezielle Outcomes
 
@@ -967,24 +1050,24 @@ Pipeline läuft komplett durch, endet aber NICHT in `done`.
 
 | # | Trigger | Erwartetes Ergebnis | Test-Status |
 |---|---|---|---|
-| N5.1 | IA-02 findet exact-Hash-Duplikat eines schon verarbeiteten Jobs | status=`duplicate`, file → `/library/error/duplicates/`, IA-08+IA-09 nicht ausgeführt | ✅ `test_duplicate_fix.py` Tests 1-4 |
-| N5.2 | IA-02 findet pHash-similar (nicht exact) | status=`duplicate`, match_type=`similar` | ✅ `test_duplicate_fix.py` |
+| N5.1 | IA-02 findet exact-Hash-Duplikat eines schon verarbeiteten Jobs | status=`duplicate`, file → `<Basis-Pfad>/error/duplicates/`, IA-08+IA-09 nicht ausgeführt | ✅ `test_duplicate_fix.py` Tests 1-4 |
+| N5.2 | IA-02 findet pHash-similar (nicht exact) | status=`duplicate`, match_type=`similar` | ✅ `test_duplicate_fix.py`, US-11 |
 | N5.3 | IA-02 Video-pHash post-IA-04 | status=`duplicate`, IA-02 nachträglich überschrieben | ✅ `test_duplicate_fix.py` |
-| N5.4 | KI gibt Kategorie `unknown` zurück (oder keine valide) | status=`review`, file im review-Ordner | ⚠️ **Lücke** (nicht isoliert getestet) |
-| N5.5 | Sorting-Rule mit `target_category="skip"` matched | status=`skipped`, **keine** Datei-Bewegung, Pipeline bricht nach IA-01 ab | ⚠️ **Lücke** (early-skip-Pfad in pipeline/__init__.py:82) |
-| N5.6 | `dry_run=True` auf der Inbox | status=`done` (oder `dry_run`), KEIN Move, KEIN Upload | ⚠️ **Lücke** |
-| N5.7 | IA-05 mit AI Auto-Pause (`AIConnectionError`, beide Backends down) | `pipeline.paused=true` global, Job=`error`, health_watcher resumed bei Recovery | ⚠️ **Lücke** (manueller Check) |
-| N5.8 | IA-03 mit Geocoding Auto-Pause (`GeocodingConnectionError`) | wie N5.7 für Geocoding | ⚠️ **Lücke** |
+| N5.4 | KI gibt Kategorie `unknown` zurück (oder keine valide) | status=`review`, file im review-Ordner des Sets | ✅ `test_sets_e2e.py` S-US11c |
+| N5.5 | Sorting-Rule mit `target_category="skip"` matched | status=`skipped`, **keine** Datei-Bewegung, Pipeline bricht nach IA-01 ab (`executor._early_skip`) | ✅ `test_sets_e2e.py` S-US11-07/-08 |
+| N5.6 | Probelauf (`dry_run`) im Set | status=`done`, IA-08 `dry_run`, KEIN Move, KEIN Upload | ✅ `test_sets_e2e.py` S-SCAN-09/-10 |
+| N5.7 | Dienst fehlt (KI-Modell, Immich, Geocoding unbrauchbar): Modul scheitert, `services.down` meldet den Dienst nicht bereit | `pipeline.paused=true` mit Grund, Job geparkt (`queued`, kein Fehler, nichts nach `error/`), Health-Watcher setzt fort | ✅ US-23, US-24, US-25 |
+| N5.8 | Laufwerk fehlt (Basis-Pfad bzw. Eingang nicht eingebunden) bzw. Datenbank ausgelastet | wie N5.7, Grund `storage_unreachable` bzw. `database_busy` | ✅ US-26, US-27, US-37 |
 
-#### N6-Serie: Filewatcher Startup-Resume (Entry 3)
+#### N6-Serie: Startup-Resume (Entry 3)
 
-Container restart mit Jobs in `status='processing'` (z.B. nach Crash).
+Neustart der App mit Jobs in `status='processing'` (z.B. nach Crash).
 
 | # | Vor-Zustand | Erwartet | Test-Status |
 |---|---|---|---|
-| N6.1 | 1 Job `processing` | nach Restart: status='queued' + retry_count++, Pipeline läuft erneut | ⚠️ **Lücke** |
-| N6.2 | Job mit retry_count=3 | abandoned: status='error', Meldung "Max retries (3) exceeded" | ⚠️ **Lücke** (`filewatcher.py:492`) |
-| N6.3 | mehrere Jobs `processing` parallel | alle requeued sequenziell | ⚠️ **Lücke** |
+| N6.1 | 1 Job `processing` | nach Restart: status='queued' + retry_count++, Pipeline läuft erneut | ✅ `test_sets_e2e.py` S-US13-05; Absturz in IA-04 samt Wiederaufnahme: US-18 |
+| N6.2 | Job mit retry_count=3 | abandoned: status='error', Meldung "Max retries (3) exceeded" | ⚠️ **Lücke** (`recovery.requeue_interrupted_jobs`) |
+| N6.3 | mehrere Jobs `processing` parallel | alle eingereiht, der Worker nimmt sie nach seinen Grenzen | ⚠️ **Lücke** |
 
 #### N7-Serie: Concurrency / Race-Conditions
 
@@ -995,7 +1078,8 @@ Container restart mit Jobs in `status='processing'` (z.B. nach Crash).
 | N7.3 | retry_job + 5 parallele run_pipeline auf demselben Job | nur retry's pipeline läuft, 5 blocked | ✅ `test_duplicate_fix.py` Test 7 |
 | N7.4 | 5 parallele retry_job auf demselben Job | exakt 1 succeeded, 4 returnen False | ✅ `test_duplicate_fix.py` Test 8 |
 | N7.5 | run_pipeline auf done/processing-Job (Idempotenz-Check) | no-op | ✅ `test_duplicate_fix.py` Test 6 |
-| N7.6 | Bulk-Retry-All triggert 30+ parallele Pipeline-Tasks | DB-Pool reicht (20/40), keine "QueuePool limit"-Errors | ⚠️ **Lücke** (Pool-Tuning ist da, kein automatischer Test) |
+| N7.6 | ~~Bulk-Retry-All triggert 30+ parallele Pipeline-Tasks~~ | entfällt: Retry-All reiht nur ein, gleichzeitig laufen höchstens `resources.max_jobs()` Jobs | — |
+| N7.7 | Ausführung nach Abhängigkeiten: IA-03 neben IA-04, Betriebsmittel-Grenzen, kein Modul läuft doppelt | Grenzen eingehalten, kein doppelter Lauf | ✅ US-18, US-19, US-20, `test_executor.py` |
 
 ### Test-Matrix: Retry-Job (Entry 4)
 
@@ -1007,47 +1091,66 @@ Eingangs-Status: `status='error'` ODER `status='done' + error_message='Warnungen
 | R2 | Immich | direct | Inbox | done+Warnung | inbox | gesetzt | wie R1 | ✅ `_run_lifecycle_test(mode=direct)` |
 | R3 | File-Storage | direct | Inbox | done+Warnung | library/photos/... | nein | Datei → reprocess → IA-08 re-runs → zurück nach library | ✅ `_run_filestorage_test(mode=direct)` |
 | R4 | File-Storage | sidecar | Inbox | done+Warnung | library/photos/... +.xmp | nein | wie R3 +.xmp wandert mit | ✅ `_run_filestorage_test(mode=sidecar)` |
-| R5 | Immich | direct | Inbox | error (IA-08) | library/error | nein (IA-08 hat noch nicht hochgeladen) | Datei → reprocess → IA-08 lädt nach Immich, target_path=`immich:`, lokal gelöscht | ✅ `_run_error_retry_test` |
-| R6 | Immich | sidecar | Inbox | error (IA-08) | library/error | nein | wie R5 | ⚠️ **Lücke** (wäre direkter Klon von R5 mit write_mode-Switch) |
+| R5 | Immich | direct | Inbox | error (IA-08) | library/error | nein (IA-08 hat noch nicht hochgeladen) | Datei → reprocess → IA-08 lädt nach Immich, target_path=`immich:`, lokale Kopie in den Papierkorb | ✅ `_run_error_retry_test(scenario_id="R5")` |
+| R6 | Immich | sidecar | Inbox | error (IA-08) | library/error | nein | wie R5 | ✅ `_run_error_retry_test(scenario_id="R6")` |
 | R7 | Immich | direct | Inbox | error (IA-07) | library/error | nein | Datei → reprocess → IA-07 schreibt EXIF erneut → IA-08 lädt hoch | ⚠️ **Lücke** |
 | R8 | Immich | sidecar | Inbox | error (IA-07) | library/error | nein | wie R7, aber IA-07 schreibt `.xmp` neu | ⚠️ **Lücke** |
 | R9 | Immich | direct | Inbox | error (IA-01) | original location (z.B. inbox) | nein | Datei → reprocess → IA-01 läuft erneut | ⚠️ **Lücke** (wird teilweise von test_duplicate_fix.py Test 7+8 geprüft) |
-| R10 | File-Storage | direct | Inbox | error (IA-08) | library/error | nein | Datei → reprocess → IA-08 verschiebt nach library/photos | ⚠️ **Lücke** |
-| R11 | File-Storage | sidecar | Inbox | error (IA-08) | library/error +.xmp | nein | wie R10,.xmp wandert mit | ⚠️ **Lücke** |
-| R12 | Immich | direct | Immich-Poller | done+Warnung | `/tmp/ma_immich_xxx/` | gesetzt | Datei → reprocess → IA-08 webhook tags, IA-10 darf jetzt löschen (poller-temp) | ⚠️ **Lücke** |
+| R10 | File-Storage | direct | Inbox | error (IA-08) | library/error | nein | Datei → reprocess → IA-08 verschiebt nach library/photos | ✅ `_run_error_retry_test(scenario_id="R10")` |
+| R11 | File-Storage | sidecar | Inbox | error (IA-08) | library/error +.xmp | nein | wie R10,.xmp wandert mit | ✅ `_run_error_retry_test(scenario_id="R11")` |
+| R12 | Immich | direct | Immich-Poller | done+Warnung | `/tmp/ma_immich_xxx/` | gesetzt | Datei → reprocess → IA-08 aktualisiert das Asset, IA-10 darf jetzt löschen (poller-temp) | ⚠️ **Lücke** |
 | R13 | Immich | sidecar | Immich-Poller | done+Warnung | `/tmp/ma_immich_xxx/` + `.xmp` | gesetzt | wie R12, sidecar im Poller-Tempdir | ⚠️ **Lücke** |
 | R14 | Immich | direct | Immich-Poller | error (IA-05) | `/tmp/ma_immich_xxx/` | gesetzt | wie R12 mit Critical-Statt-Warning | ⚠️ **Lücke** |
 | R15 | – | – | – | – | nowhere (Datei vor Retry weg, **kein** Immich-Asset) | nein | Retry bricht ab mit `status='error'`, Meldung "Datei nicht auffindbar — Retry abgebrochen" | ✅ `_run_truly_missing_test` |
 | R16 | Immich | direct | Inbox | error (IA-01, Datei niemals existiert) | `/tmp/__race_X.jpg` (0-Byte) | nein | atomic claim race: 1 retry winnt, andere blocked | ✅ `test_duplicate_fix.py` Test 7+8 |
 | R17 | Immich | sidecar | Inbox | done+Warnung | nowhere lokal (IA-08 hat Inbox-Datei nach Upload weggeräumt — **häufigster Live-Zustand** überhaupt) | gesetzt | Retry lädt Datei aus Immich nach `reprocess/`, Pipeline läuft normal durch. Live-Vorfall MA-2026-28111 vor v2.28.32. | ✅ `_run_immich_only_retry_test` |
+| R18 | – | – | Inbox | error | Datei des Fehler-Jobs neu eingelesen | – | neuer Job wird nicht Duplikat des Fehler-Jobs; Retry des Fehler-Jobs nennt den neuen Job | ✅ US-38 |
 
-### Test-Matrix: Retry-All Bulk (Entry 5)
+### Test-Matrix: Retry-All Bulk (Entry 5) und CSV-Retry (Entry 6)
 
 `reset_job_for_retry` direkt, ohne `retry_job`-Wrapper. Selbe Logik, nur sequenziell für viele Jobs.
 
 | # | Szenario | Test-Status |
 |---|---|---|
 | RA1 | Bulk-Retry mehrerer Error-Jobs ohne sofortigen Pipeline-Run (background worker picks up) | ⚠️ **Lücke** — atomar/sequenziell-Verhalten bisher nur über die einzelnen `reset_job_for_retry`-Aufrufe abgedeckt, kein End-to-End-Bulk-Test |
+| CSV1 | CSV-Retry: eindeutiger Treffer eingereiht, mehrdeutiger und fehlender gemeldet, CSV nach `done/` | ⚠️ **Lücke** |
 
-### Test-Matrix: Duplikat-Review (Entry 6+7)
+### Test-Matrix: Duplikat-Review (Entry 7+8)
 
-`prepare_job_for_reprocess` aus dem Duplikat-Router. Anders als Retry-Job: andere `keep_steps`/`inject_steps`-Parameter.
+`prepare_job_for_reprocess` aus dem Duplikat-Router. Anders als Retry-Job: andere `keep_steps`/`inject_steps`-Parameter. Die Auflösung beansprucht alle Mitglieder (`resolving`), prüft das behaltene Exemplar und legt erst dann die Spender in den Papierkorb (AGENTS.md, „Auflösung einer Gruppe“).
 
 | # | Szenario | Storage | Pre-Status | Test-Status |
 |---|---|---|---|---|
-| D1 | "Behalten" im Review: kept_job läuft volle Pipeline neu (keep IA-01) | Immich | duplicate | ⚠️ **Lücke** |
+| D1 | "Behalten" im Review: behaltenes Duplikat über `reprocess/`, IA-03 … IA-06 vom Analyse-Spender, IA-07/IA-08 neu | Immich | duplicate | ✅ `test_immich_dedup.py` D9, D11 |
+| D1b | "Behalten" auf das Original (`done`): Merge direkt in Immich, Spender in den Papierkorb | Immich | done+duplicate | ✅ US-5, US-12 |
 | D2 | "Behalten" im Review, File-Storage | File-Storage | duplicate | ⚠️ **Lücke** |
-| D3 | "Kein Duplikat": IA-02 wird auf skipped injiziert, IA-01 behalten | Immich | duplicate | ⚠️ **Lücke** |
+| D3 | "Kein Duplikat": IA-02 wird auf skipped injiziert, IA-01 behalten | Immich | duplicate | ✅ US-8 |
 | D4 | "Kein Duplikat", File-Storage | File-Storage | duplicate | ⚠️ **Lücke** |
 | D5 | "Kein Duplikat" wenn Datei im library/duplicates/ verschwunden ist | – | duplicate | ⚠️ **Lücke** (sollte jetzt sauber abbrechen analog zu R15) |
-| D6 | **Shared-Asset Keep:** 2 Jobs mit gleicher immich_asset_id → Keep löscht Asset NICHT | Immich | done+duplicate | **KRITISCH** — v2.29.7 Datenverlust-Bug |
-| D7 | **Shared-Asset Batch-Clean:** wie D6 aber via Batch-Clean → Asset bleibt | Immich | done+duplicate | **KRITISCH** |
-| D8 | **Verschiedene Assets Keep:** 2 Jobs mit verschiedener immich_asset_id → Donor-Asset im Immich-Papierkorb, Kept-Asset bleibt | Immich | done+duplicate | ⚠️ **Lücke** |
-| D9 | **Asset-ID Transfer:** Kept=duplicate (ohne asset_id), Donor=done (mit asset_id) → best bekommt asset_id | Immich | duplicate | ⚠️ **Lücke** |
-| D10 | **Hash-Clearing:** Nach Keep/Batch-Clean sind file_hash+phash der Donors NULL | – | duplicate | ⚠️ **Lücke** |
-| D11 | **Analysis-Kopie:** Kept=duplicate, Donor hat IA-05 → IA-03..06 werden kopiert, kein AI-Re-Run | Immich | duplicate | ⚠️ **Lücke** |
+| D6 | **Shared-Asset Keep:** 2 Jobs mit gleicher immich_asset_id → Keep löscht Asset NICHT | Immich | done+duplicate | ✅ `test_immich_dedup.py` D6, US-6 (**KRITISCH** — v2.29.7 Datenverlust-Bug) |
+| D7 | **Shared-Asset Batch-Clean:** wie D6 aber via Batch-Clean → Asset bleibt | Immich | done+duplicate | ✅ `test_immich_dedup.py` D7 (**KRITISCH**) |
+| D8 | **Verschiedene Assets Keep:** 2 Jobs mit verschiedener immich_asset_id → Donor-Asset im Immich-Papierkorb, Kept-Asset bleibt | Immich | done+duplicate | ✅ US-5 |
+| D9 | **Asset-ID Transfer:** Kept=duplicate (ohne asset_id), Donor=done (mit asset_id) → best bekommt asset_id | Immich | duplicate | ✅ `test_immich_dedup.py` D9 |
+| D10 | **Hash-Clearing:** Nach Keep/Batch-Clean sind file_hash+phash der Donors NULL | – | duplicate | ✅ `test_immich_dedup.py` D10 (in D6) |
+| D11 | **Analysis-Kopie:** Kept=duplicate, Donor hat IA-05 → IA-03..06 werden kopiert, kein AI-Re-Run | Immich | duplicate | ✅ `test_immich_dedup.py` D11 |
+| D12 | Altbestand-Spender ohne bekannten Hash; fremde Datei am selben Ort bleibt | – | duplicate | ✅ `test_immich_dedup.py` D12 |
+| D13 | Gruppen-Art nur aus den Duplikat-Beziehungen, „Automatisch bereinigen“ | Immich | done+duplicate | ✅ `test_immich_dedup.py` D13 |
+| D14 | „Alle löschen“ (`delete-group`): geteiltes Asset einmal in den Papierkorb von Immich, Wiederaufnahme nach Absturz | Immich | duplicate | ✅ `test_immich_dedup.py` D14, US-36 |
+| D15 | Original ohne Datei: Empfehlung und Bereinigen nur mit Datei | – | error+duplicate | ✅ US-39 |
+| D16 | Zwei Spender teilen eine Datei im Duplikat-Ordner → kein Rest ohne Job | – | duplicate | ✅ US-42 |
+| D17 | Knöpfe im Hintergrund (`user_actions`): Antwort sofort, eine Aktion nach der anderen, doppelter Klick abgelehnt | – | duplicate | ✅ US-40 |
 
-### Test-Matrix: `move_file=False` (Entry 8)
+### Test-Matrix: Neu ausführen (Entry 9)
+
+| # | Szenario | Test-Status |
+|---|---|---|
+| RR1 | Geocoding neu (Immich): IA-07/IA-08 laufen nach, Tags per API; gleicher Ort → nichts kaskadiert | ✅ US-15 |
+| RR2 | Immich-Job ohne lokale Kopie (Arbeitskopie), Variante „Datei ersetzen“ | ✅ US-16 |
+| RR3 | Ablage mit Vorlage `{CITY}`: Datei wandert, leerer alter Ordner verschwindet | ✅ US-17 |
+| RR4 | Tag-Gruppen nachträglich: IA-07+IA-08 neu (API) | ✅ US-22 |
+| RR5 | Vorschau, Kaskade, veraltet, KI nur auf Wunsch, Abbruch, Absturz in der Vorbereitung | ✅ `test_module_rerun.py` |
+
+### Test-Matrix: `move_file=False` (Entry 11)
 
 Code-Pfad existiert, aber **keine Aufrufer** im Repo. Reserviert für tag_cleanup (issue #42).
 
@@ -1058,35 +1161,37 @@ Code-Pfad existiert, aber **keine Aufrufer** im Repo. Reserviert für tag_cleanu
 ### Pro-Step Failure-Matrix (orthogonal zu obiger Achse)
 
 Welche Pipeline-Steps können einen Job in `error` oder `done+Warnungen` schicken, und sind die getestet?
+Fehlt der Dienst eines Moduls (KI, Geocoding, Immich), ein Laufwerk oder die
+Datenbank, ist das nie ein Fehler des Jobs: Auto-Pause, Job geparkt (N5.7, N5.8).
 
 | Step | Kritisch? | Failure-Effekt | Live-relevant | Im Retry-Test getestet |
 |---|---|---|---|---|
 | IA-01 EXIF | ja | status=error, file → library/error | ja (z.B. korrupte Datei) | indirekt via test_duplicate_fix.py 7+8 |
 | IA-02 Duplikate | nein | status=warning ODER status=duplicate (Sonderfall) | ja | Duplikat-Status: nein |
-| IA-03 Geocoding | nein | status=warning (oder Auto-Pause bei `GeocodingConnectionError`) | ja | nein |
+| IA-03 Geocoding | nein | status=warning (oder Auto-Pause, wenn der Dienst nicht bereit ist) | ja | nein |
 | IA-04 Convert | nein | status=warning | ja (HEIC→JPG-Konvertierung) | nein |
-| IA-05 KI | nein | status=warning (oder Auto-Pause bei `AIConnectionError`) | ja (häufigster Fall: Backend-Aussetzer) | **synthetisches IA-05-warning ist genau die getestete Quelle** für R1–R4 |
+| IA-05 KI | nein | status=warning (oder Auto-Pause, wenn der Dienst nicht bereit ist) | ja (häufigster Fall: Backend-Aussetzer) | **synthetisches IA-05-warning ist genau die getestete Quelle** für R1–R4 |
 | IA-06 OCR | nein | status=warning | selten | nein |
 | IA-07 EXIF-Write | ja | status=error, file → library/error | ja (Sidecar-Konflikte, Permissions) | nein (R7/R8 = Lücke) |
-| IA-08 Sort/Upload | ja | status=error, file → library/error | ja (Immich 502, Disk voll) | ✅ R5 |
+| IA-08 Sort/Upload | ja | status=error, file → library/error | ja (Disk voll; Immich nicht erreichbar → Auto-Pause) | ✅ R5, R6, R10, R11 |
 | IA-09 Notify | nein (Finalizer) | step_result.status=error, kein Job-Status-Wechsel | ja (SMTP down) | nein (Effekt klein, kein Datei-Verlust-Risiko) |
 | IA-10 Cleanup | nein (Finalizer) | step_result.status=error | ja (relevant für diesen Bug!) | ✅ Asserts in R1–R4 prüfen `IA-10.removed` |
 | IA-11 SQLite-Log | nein (Finalizer) | step_result.status=error | nein (lokal, kein Datei-Effekt) | nein |
 
 ### Modul-Konfigurationen (orthogonal)
 
-| Modul | Werte | Beeinflusst | Im Retry-Test |
+| Modul / Einstellung | Werte | Beeinflusst | Im Retry-Test |
 |---|---|---|---|
-| `ki_analyse` | on/off | IA-05 läuft oder skipped | on (Default) |
+| `ki_analyse`, `ki_analyse_2` | on/off | IA-05 läuft oder skipped (beide aus) | on (Default) |
 | `geocoding` | on/off | IA-03 macht echten Nominatim-Call oder skipped | on |
 | `duplikat_erkennung` | on/off | IA-02 hash-/phash-Lookup | on |
-| `ocr` | on/off | IA-06 Tesseract | on |
-| `ordner_tags` | on/off | IA-08 Album-Tags aus Inbox-Pfad | on |
 | `smtp` | on/off | IA-09 Mail-Versand bei Fehler | off (Default in dev) |
-| `filewatcher` | on/off | scannt Inbox automatisch | **temporär off während Test** (verhindert Race) |
+| `filewatcher` | on/off | Taktgeber ruft die Eingänge der Sets auf | **temporär off während Test** (verhindert Race) |
 | `immich` | on/off | Immich-Auth/Polling überhaupt aktiv | on |
-| `immich.poll_enabled` | true/false | Immich-Poller läuft als zweite Job-Quelle | false in dev |
-| `metadata.write_mode` | direct/sidecar | IA-07 schreibt in Datei oder als `.xmp` | beide getestet |
+| Set: `ocr_enabled` / `ocr_mode` | an/aus, smart/always | IA-06 | — |
+| Set: `folder_tag_mode` / `folder_albums` | none/flat/legacy/nested, an/aus | Ordner-Tags (IA-07), Alben (IA-08) | — |
+| Set: `immich_input` / `immich_poll` | an/aus | Immich-Poller als zweite Job-Quelle | aus in dev |
+| Set: `metadata_write_mode` | direct/sidecar | IA-07 schreibt in Datei oder als `.xmp` | beide getestet |
 
 ### Bereichs-Index
 
@@ -1095,47 +1200,104 @@ Coverage-Stand pro Test-Funktion siehe `TESTRESULTS.md`.
 
 | Bereich | Szenarien | Primäres Test-Skript |
 |---|---|---|
-| Normal: Inbox → Immich (N1.1–N1.15) | 15 | `test_testplan_final.py` |
-| Normal: Inbox → File-Storage (N2.1–N2.4) | 4 | (offen / via Retry-Test indirekt) |
-| Normal: Immich-Poller → Pipeline (N3.1–N3.5) | 5 | (offen) |
+| Normal: Inbox → Immich (N1.1–N1.16) | 16 | `test_testplan_final.py`, US-1, US-41 |
+| Normal: Inbox → File-Storage (N2.1–N2.4) | 4 | US-2 (N2.1), Rest offen |
+| Normal: Immich-Poller → Pipeline (N3.1–N3.7) | 7 | US-3, US-4, `test_sets_e2e.py`; HEIC/MOV offen |
 | Normal: Modul-Variationen (N4.1–N4.8) | 8 | (offen außer N4.6 = Default) |
-| Normal: Spezielle Outcomes (N5.1–N5.8) | 8 | `test_duplicate_fix.py` (N5.1–N5.3) |
-| Normal: Startup-Resume (N6.1–N6.3) | 3 | (offen) |
-| Normal: Concurrency (N7.1–N7.6) | 6 | `test_duplicate_fix.py` Tests 5–8, `test_testplan_final.py` Sektion 12 |
+| Normal: Spezielle Outcomes (N5.1–N5.8) | 8 | `test_duplicate_fix.py` (N5.1–N5.3), `test_sets_e2e.py` (N5.4–N5.6), US-23 … US-27, US-37 |
+| Normal: Startup-Resume (N6.1–N6.3) | 3 | `test_sets_e2e.py` (N6.1), Rest offen |
+| Normal: Concurrency (N7.1–N7.7) | 7 | `test_duplicate_fix.py` Tests 5–8, `test_testplan_final.py` Sektion 12, US-18 … US-20 |
 | Retry-Job, Warnungs-Retry (R1–R4) | 4 | `test_retry_file_lifecycle.py` |
-| Retry-Job, Error-Retry (R5–R11) | 7 | `test_retry_file_lifecycle.py` (R5), Rest offen |
+| Retry-Job, Error-Retry (R5–R11) | 7 | `test_retry_file_lifecycle.py` (R5, R6, R10, R11), R7–R9 offen |
 | Retry-Job, Immich-Poller-Source (R12–R14) | 3 | (offen) |
 | Retry-Job, Negativ-Fall — keine Datei nirgends (R15) | 1 | `test_retry_file_lifecycle.py:_run_truly_missing_test` |
 | Retry-Job, Race-Conditions (R16) | 1 | `test_duplicate_fix.py` Tests 7+8 |
 | Retry-Job, Immich-only Live-Pfad (R17) | 1 | `test_retry_file_lifecycle.py:_run_immich_only_retry_test` |
-| Retry-All Bulk (RA1) | 1 | (offen) |
-| Duplikat-Review (D1–D5) | 5 | (offen) |
+| Retry-Job, Datei eines Fehler-Jobs neu eingelesen (R18) | 1 | US-38 |
+| Retry-All Bulk, CSV-Retry (RA1, CSV1) | 2 | (offen) |
+| Duplikat-Review (D1–D17) | 18 | `test_immich_dedup.py`, US-5, US-6, US-8, US-12, US-36, US-39, US-40, US-42; D2, D4, D5 offen |
+| Neu ausführen (RR1–RR5) | 5 | US-15 … US-17, US-22, `test_module_rerun.py` |
 | `move_file=False` (M1) | 1 | (kein Caller im Code) |
 
 ### Empfohlene nächste Tests
 
-Priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
+Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 
 #### Hohe Priorität (Daten-Verlust möglich)
-1. **R6 (Immich+sidecar+error)** und **R10/R11 (File-Storage+error)** — dieselbe Klasse Bug wie R5, nur mit anderer Branch in IA-08. 1:1 vom R5-Test ableitbar, ~30 Min Aufwand.
-2. **N3.1–N3.5 (Immich-Poller-Normal-Flow)** — bisher null Coverage für eine ganze Job-Quelle. IA-10-Cleanup darf hier (und nur hier) Tempdir löschen — Test muss aktiv prüfen dass es passiert. ~2h (Poller-Setup, fake Immich-Asset, Lifecycle-Asserts).
-3. **D3/D5 (Duplikat-"Kein Duplikat")** — eigener Caller von `prepare_job_for_reprocess`, andere Pre-Status (`duplicate`). Live relevant beim manuellen Review. ~1h.
+1. **R12–R14 (Retry eines Poller-Jobs)** — IA-10 darf hier (und nur hier) das Tempdir löschen; der Test muss prüfen, dass es genau dann passiert.
+2. **R7/R8 (IA-07-Critical-Error retry)** — testet, dass `_move_to_error` den Move sauber macht und Retry den richtigen Pfad findet.
+3. **D4/D5 („Kein Duplikat“ in die Ablage, Datei verschwunden)** — eigener Caller von `prepare_job_for_reprocess`; D5 muss sauber abbrechen wie R15.
 
 #### Mittlere Priorität (Korrektheit)
-4. **N1.3 (Inbox+sidecar+Immich first-run)** — deckt eine Achse ab, die bisher nur indirekt im Retry-Test getroffen wird. ~20 Min.
-5. **N2.1–N2.4 (Inbox→File-Storage normal flow)** — Coverage-Lücke für eine ganze Storage-Achse. ~30 Min.
-6. **N5.4–N5.6 (review/skip/dry_run)** — drei alternative Job-End-Status, die UI-Logik triggern. Je 15 Min.
-7. **R7/R8 (IA-07-Critical-Error retry)** — testet, dass `_move_to_error` den Move sauber macht und Retry den richtigen Pfad findet. ~30 Min.
-8. **D1/D2 ("Behalten" im Review)** — wie D3, aber mit `keep_steps={'IA-01'}`. ~30 Min.
+4. **N1.3 / N2.2 (HEIC im Sidecar-Modus, erster Lauf)** — bisher nur mit Videos (US-41) bzw. im Retry-Test.
+5. **N2.3/N2.4 (Video, Datei ohne EXIF in die Ablage)**.
+6. **N3.3–N3.5 und der zweite Schreibmodus im Poller** — US-3 läuft nur mit JPG im Schreibmodus des ersten Sets.
+7. **D2 („Behalten“ in die Ablage)**.
+8. **RA1, CSV1 (Retry-All und CSV-Retry End-to-End)**.
 
 #### Niedrige Priorität (Edge Cases)
-9. **N4.1–N4.8 (Modul-Variationen)** — jedes Modul einzeln aus testen. Defensiv, aber unwahrscheinliche Live-Konfigurationen. ~2h für alle 8.
-10. **N6.1–N6.3 (Startup-Resume)** — schwer zu testen ohne echten Container-Restart. ~1h.
-11. **N5.7/N5.8 (Auto-Pause)** — mit Mock-Backend-Down. ~30 Min.
-12. **N7.6 (Pool-Exhaustion-Stress)** — synthetischer Stress mit 50+ parallel Tasks. ~30 Min.
-13. **RA1 (Bulk-Retry-All End-to-End)** — wenige zusätzliche Asserts oben auf bestehende reset_job_for_retry-Tests. ~30 Min.
+9. **N4.1–N4.8 (Modul-Variationen)** — jedes Modul bzw. jede Set-Option einzeln aus.
+10. **N6.2/N6.3 (Startup-Resume: Grenze von drei Versuchen, mehrere Jobs)**.
+11. **N1.11, N1.14 (Live-Photo, JPG ohne GPS)**.
 
-**Geschätzter Gesamt-Aufwand für 100% Coverage: 12–15 Stunden.**
+## 15. E2E-User-Stories (Release-Gate)
 
-Realistisches Ziel für nächsten Sprint: **Hohe Priorität + N1.3 + N2.x = ~5 Stunden, ~20 zusätzliche Asserts.**
+> `backend/test_e2e_user_stories.py`: jede Story schickt eine **echte Datei**
+> durch den **ganzen Flow** gegen das Dev-System (echtes Immich, echte
+> Pipeline, echte DB) und prüft das Endergebnis. Pflicht vor jedem Release,
+> alle Stories PASS — ein FAIL blockiert den Release (`AGENTS.md`).
+>
+> ```bash
+> docker exec mediaassistant-dev python /app/test_e2e_user_stories.py            # alle
+> docker exec mediaassistant-dev python /app/test_e2e_user_stories.py us41 us42  # einzelne
+> ```
+>
+> Die Reihenfolge im Lauf steht in der Liste `tests = [...]` in `main()`;
+> US-24 … US-30 laufen zuletzt. Neue Features oder Live-Bugs bekommen eine
+> Story hier und dort.
 
+| Story | Titel | Prüft |
+|---|---|---|
+| US-1 | Inbox → Immich | Datei in Inbox → Pipeline → Upload zu Immich → Asset existiert, Tags korrekt |
+| US-2 | Inbox → Lokale Ablage | Datei in der Ablage, EXIF-Tags geschrieben |
+| US-3 | Immich-Poller | Asset in Immich (Handy-Upload simuliert) → eingereiht, Worker lädt das Original → Tags in Immich, Download weggeräumt |
+| US-4 | Poller ignoriert eigene Uploads | MA lädt hoch → Poller überspringt (Register, offene Upload-Absicht, Metadatum `mediaassistant`) → kein Duplikat |
+| US-5 | Duplikat Keep | Datei 2× eingelesen → Duplikat → „Behalten“ → Spender weg, behaltenes Asset in Immich |
+| US-6 | Duplikat Keep, geteiltes Asset | Inbox- und Poller-Job mit gleicher `immich_asset_id` → „Behalten“ → Asset bleibt in Immich |
+| US-7 | Batch-Clean | 2 Duplikate → Batch-Clean → bestes bleibt, Spender weg, Asset in Immich OK |
+| US-8 | Kein Duplikat | „Kein Duplikat“ → volle Pipeline → Asset und Tags in Immich |
+| US-9 | Retry | `reset_job_for_retry` und erneuter Lauf → wieder `done`, Asset in Immich |
+| US-10 | Ordner-Tags → Album | Datei in Unterordner → Album in Immich erstellt, Asset zugeordnet |
+| US-11 | pHash-Duplikat | gleiches Bild, andere Kompression (anderer SHA256) → als Duplikat erkannt |
+| US-12 | Keep mit Ordner-Merge | Duplikate aus zwei Ordnern → „Behalten“ → Ordner-Tags und Alben beider in Immich |
+| US-13 | Batch-Clean alle | mehrere Duplikat-Gruppen auf einmal |
+| US-14 | Batch-Clean diese Seite | nur die Gruppen der angezeigten Seite |
+| US-15 | Neu ausführen: Geocoding (Immich) | Modul einzeln neu → IA-07/IA-08 laufen nach → Tags per API; gleicher Ort → nichts kaskadiert |
+| US-16 | Neu ausführen: Immich-Job ohne lokale Kopie | über eine Arbeitskopie; Variante „Datei ersetzen“; Datum bleibt |
+| US-17 | Neu ausführen: Ablage mit `{CITY}` | Datei wandert in den neuen Ordner, leerer alter Ordner verschwindet, fremde Dateien bleiben |
+| US-18 | IA-03 neben IA-04 | parallel, Absturz in IA-04, Wiederaufnahme |
+| US-19 | Grenzen und Durchsatz | KI 1, Nominatim 1/s, 6 Jobs |
+| US-20 | Kein doppelter Lauf | kein Modul läuft doppelt |
+| US-21 | Tag-Gruppen | Datei in Unterordner mit GPS → fünf Wurzeln als Baum, Inhalts-Tags flach, TagsList in der Datei |
+| US-22 | Tag-Gruppen nachträglich | eingeschaltet → IA-07+IA-08 neu (API) → flache MA-Tags weg ausser Inhalts-Tags, Gruppen da, Benutzer-Tag bleibt |
+| US-23 | KI-Modell fehlt | Pipeline pausiert mit Grund, Job wartet (kein Fehler, nichts nach `error/`) → Modell zurück → Health-Watcher setzt fort → fertig |
+| US-24 | Immich nicht erreichbar | wie US-23 |
+| US-25 | Geocoding unbrauchbar | antwortet, aber unbrauchbar → wie US-23 |
+| US-26 | Laufwerk der Ablage fehlt | leerer Einhängepunkt → Pipeline pausiert mit Ordner, nichts auf die falsche Platte → zurück → fertig, Ordner markiert |
+| US-27 | Laufwerk des Eingangs fehlt | wie US-26 |
+| US-28 | Auswahl löschen | Job-Liste, Auswahl bzw. „Alle Treffer“ → Datei im Papierkorb des Sets; laufende, schon gelöschte und Jobs auf fehlendem Laufwerk unberührt; geänderte Trefferzahl → 409 |
+| US-29 | Fehler quittieren | Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen; aufheben; erneut gescheitert → wieder offen |
+| US-30 | Sprache der Inhalte | Deutsch (Schweiz): nirgends ß; umgestellt auf Englisch → englische Gruppen, Orte, Satz und KI-Tags; der alte Job gilt als veraltet |
+| US-31 | Ein KI-Backend fällt aus | Backend 1 antwortet nicht → Backend 2 übernimmt, Pipeline hält nie an, Log nennt Backend 1 |
+| US-32 | Modell, das denkt | Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
+| US-33 | Ortsname in den Ortsbaum | „Schreibweisen zusammenführen“ → das Bild trägt den Ast, das flache Tag ist weg |
+| US-34 | Verwaiste zurückholen | Ziel leer, automatisch verwaist → „Verwaiste aufräumen“ → Job wieder `done`, Ziel nachgetragen |
+| US-35 | Kaputte Tags ohne Lösung | eines von Hand berichtigt, beim anderen die Bilder neu getaggt (Auftrag „Neu ausführen“, IA-05) |
+| US-36 | Duplikat-Gruppe ganz löschen | „Alle löschen“ → gewachsene Gruppe abgelehnt, sonst alle Jobs `deleted`, Bild im Papierkorb von Immich, Kopien im Papierkorb des Sets |
+| US-37 | Datenbank ausgelastet | Schreibsperre während IA-08 (auch nach dessen Intent) bzw. ausserhalb eines Moduls → Job wartet, nichts nach `error/`, danach durch, Datei genau einmal in der Ablage |
+| US-38 | Datei eines Fehler-Jobs neu eingelesen | kein Duplikat des Fehler-Jobs; Retry des Fehler-Jobs nennt den neuen Job |
+| US-39 | Empfehlung nur mit Datei | Original ohne Datei → Empfehlung und „Automatisch bereinigen“ wählen ein Mitglied mit Datei |
+| US-40 | Knöpfe im Hintergrund | sofort beantwortet, „In Bearbeitung“, zweiter Klick abgelehnt (`keep_busy`), Aktionen nacheinander |
+| US-41 | Videos ohne Schreibzugriff | `.mts`, `.wmv`, `.webm`, `.m2ts` → eingelesen, KI-Bilder, Tags in Immich (Sidecar bzw. API) bzw. Sidecar in der Ablage, Datei unverändert |
+| US-42 | Spender teilen eine Datei | zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job; Reparatur beim Start |
+| US-43 | Alte Ablage | Original eines Bilds in Immich (Sidecar-Modus, unverändert hochgeladen) erkannt und gelöscht; die anderen bleiben (direkter Modus: andere Prüfsumme) |
