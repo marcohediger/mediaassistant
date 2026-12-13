@@ -30,6 +30,11 @@ logger = logging.getLogger("mediaassistant.reruns")
 
 ACTOR = "user:rerun"
 FEED_INTERVAL_S = 1.0
+# No request open: the feeder looks again only after this long. A request
+# made in this process wakes it at once (create()); one made by another
+# process is seen at the next look.
+FEED_IDLE_S = 5.0
+_wake = asyncio.Event()
 MAX_PREPARING = 2
 FAILURES_SHOWN = 20
 CURRENT_SHOWN = 20
@@ -88,6 +93,7 @@ async def create(body: dict, *, actor: str = ACTOR) -> dict:
             # Another request took one of the jobs in between.
             await session.rollback()
             raise RerunError("already_pending", status=409)
+    _wake.set()
     n_refused = sum(v["count"] for v in refused.values())
     what = eligible[0].debug_key if single else f"{len(eligible)} Jobs"
     await log_info("rerun", f"Neu ausführen #{rerun_id} angelegt: {', '.join(modules)} für {what}",
@@ -301,6 +307,13 @@ async def feed_once(preparing: set) -> int:
     """One round of the feeder; returns the number of preparations started.
     `preparing`: the tasks of preparations still running."""
     from resources import max_jobs
+    # Nothing waits most of the time: one query then, instead of four every
+    # second (live 2026-12-13, an idle instance at a third of a CPU).
+    async with async_session() as session:
+        waiting = (await session.execute(select(RerunItem.id).where(
+            RerunItem.state.in_(("pending", "deferred"))).limit(1))).first()
+    if waiting is None:
+        return 0
     if await config_manager.get("pipeline.paused", False):
         return 0
     await _resume_deferred()
@@ -327,28 +340,48 @@ async def _finish_stragglers() -> None:
         await finish_if_done(rerun_id)
 
 
+async def _requests_open() -> bool:
+    async with async_session() as session:
+        return (await session.execute(select(Rerun.id).where(
+            Rerun.state.in_(("running", "cancelling"))).limit(1))).first() is not None
+
+
+async def _pause(shutdown_event: asyncio.Event, seconds: float) -> None:
+    """Wait for the next round: `seconds`, or until a request is made here
+    or the app shuts down."""
+    waiters = [asyncio.ensure_future(shutdown_event.wait()), asyncio.ensure_future(_wake.wait())]
+    try:
+        await asyncio.wait(waiters, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for waiter in waiters:
+            waiter.cancel()
+
+
 async def feeder(shutdown_event: asyncio.Event) -> None:
     """Background task next to the worker (started by the filewatcher after
-    requeue_interrupted_jobs): every second, not while paused."""
+    requeue_interrupted_jobs): every second while a request is open, not
+    while paused. With no request open — most of the time — it looks every
+    FEED_IDLE_S only (live 2026-12-13: an idle instance at a third of a CPU)."""
     logger.info("Rerun feeder started")
     await reset_interrupted()
     preparing: set = set()
     rounds = 0
     while not shutdown_event.is_set():
+        _wake.clear()
+        busy = bool(preparing)
         try:
-            await feed_once(preparing)
-            rounds += 1
-            if rounds % 10 == 0:
-                await _finish_stragglers()
+            if busy or await _requests_open():
+                busy = True
+                await feed_once(preparing)
+                rounds += 1
+                if rounds % 10 == 0:
+                    await _finish_stragglers()
         except Exception as exc:
             logger.exception("rerun feeder round failed")
             try:
                 await log_warning("rerun", f"Zuführer: Runde fehlgeschlagen: {type(exc).__name__}", str(exc))
             except Exception:
                 pass
-        try:
-            await asyncio.wait_for(shutdown_event.wait(), timeout=FEED_INTERVAL_S)
-        except asyncio.TimeoutError:
-            pass
+        await _pause(shutdown_event, FEED_INTERVAL_S if busy else FEED_IDLE_S)
     if preparing:
         await asyncio.gather(*preparing, return_exceptions=True)

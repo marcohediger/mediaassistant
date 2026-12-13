@@ -17,6 +17,7 @@ from sqlalchemy import func, select, update
 
 import fileops
 import immich_client
+import process_stats
 import resources
 import runs
 import services
@@ -34,6 +35,9 @@ logger = logging.getLogger("mediaassistant.worker")
 STALE_TIMEOUT_S = 15 * 60  # 15 minutes without progress → stale
 STALE_MAX_RETRIES = 3
 STALE_CHECK_INTERVAL_S = 60
+# Nothing running and nothing queued: the worker looks for a job only this
+# often. While jobs run it looks every second, as before.
+IDLE_POLL_S = 3.0
 _STILL_RUNNING_LOG_S = 30 * 60  # "still running" is logged at most this often per job
 _still_running_logged: dict[int, float] = {}
 
@@ -438,6 +442,7 @@ async def pipeline_worker(shutdown_event: asyncio.Event, *, job_ids=None, ignore
     jobs_since_gc = 0
     last_pause_log = 0  # rate-limit "paused" log to once per 60s
     last_stale_check = 0.0
+    worked = False  # jobs ran since the worker was last idle
 
     while not shutdown_event.is_set():
         try:
@@ -463,6 +468,26 @@ async def pipeline_worker(shutdown_event: asyncio.Event, *, job_ids=None, ignore
             if now_mono - last_stale_check >= STALE_CHECK_INTERVAL_S:
                 last_stale_check = now_mono
                 await recover_stale_jobs(running, running_jobs)
+
+            # Nothing running and nothing queued, as most of the time:
+            # one query every IDLE_POLL_S, not three every second (live
+            # 2026-12-13: an idle instance at a third of a CPU).
+            if not running:
+                async with async_session() as session:
+                    query = select(Job.id).where(Job.status == "queued")
+                    if job_ids is not None:
+                        query = query.where(Job.id.in_(list(job_ids)))
+                    if (await session.execute(query.limit(1))).first() is None:
+                        if worked:
+                            # The work is done: hand its memory back.
+                            worked = False
+                            before, after = await asyncio.to_thread(process_stats.release_memory)
+                            logger.info("Queue empty — memory %d MB → %d MB", before, after)
+                        # A test's own worker (job_ids) keeps the second.
+                        await asyncio.sleep(IDLE_POLL_S if job_ids is None else 1)
+                        continue
+            else:
+                worked = True
 
             # Drain & pause: if pipeline.paused config is set, the worker
             # finishes its currently running tasks but does NOT pull new

@@ -10,6 +10,7 @@ import logging
 import os
 import time
 
+import process_stats
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
@@ -64,6 +65,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
     """Auth middleware supporting disabled / oidc modes."""
 
     async def dispatch(self, request: Request, call_next):
+        # Which pages are asked for, for the diagnostics API (an open
+        # dashboard polls every few seconds)
+        process_stats.note_request(request.method, request.url.path)
         # Disabled mode: pass through
         if AUTH_MODE != "oidc":
             return await call_next(request)

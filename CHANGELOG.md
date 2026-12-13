@@ -1,5 +1,66 @@
 # Changelog
 
+## v3.11.1 — 2026-12-13
+
+### Performance: weniger Last, wenn nichts zu tun ist
+
+Auf Live zeigte der Container am 2026-12-13 mit leerer Warteschlange rund ein
+Drittel einer CPU und 1,16 GB Speicher. Drei Ursachen, alle wachsen mit der
+Zahl der Jobs (Live: 90'000) oder mit der Laufzeit:
+
+- **Dashboard.** Jedes offene Dashboard fragt alle 5 Sekunden die Kennzahlen
+  ab. Der Durchsatz (letzte 5 Minuten, Stunde, 24 Stunden) ging dafür dreimal
+  durch alle fertigen Jobs, weil ein Index auf `completed_at` fehlte. Jetzt ist
+  es eine Abfrage über den neuen Index. An einer Kopie der Live-Datenbank:
+  146 ms → 0,01 ms pro Abruf. Die Liste „Zuletzt“ lädt beim Auffrischen nur
+  noch die sechs Spalten, die sie zeigt, nicht mehr die Modul-Ergebnisse von
+  20 Jobs.
+- **Immich-Abruf.** Die Frage „kennen wir dieses Asset schon“ ging jede Minute
+  durch die ganze Job-Tabelle, sobald in Immich etwas neu war (kein Index auf
+  `immich_asset_id`): 51 ms → 0,07 ms.
+- **Leerlauf.** Worker, Taktgeber und „Neu ausführen“ stellten zusammen rund
+  7 Datenbank-Abfragen pro Sekunde, auch wenn nichts anlag. Jetzt:
+  - Der Worker sieht ohne laufende Jobs alle 3 Sekunden nach statt jede
+    Sekunde, mit einer Abfrage statt dreien. Während Jobs laufen, bleibt es
+    bei einer Sekunde. Ein neuer Job startet damit spätestens nach 3 Sekunden.
+  - Der Taktgeber liest die aktiven Sets alle 5 Sekunden neu statt jede
+    Sekunde. Eine manuell ausgelöste Suche liest sie sofort.
+  - „Neu ausführen“ sieht ohne offenen Auftrag alle 5 Sekunden nach, mit einer
+    Abfrage statt vieren. Ein Auftrag, der in der App angelegt wird, weckt es
+    sofort.
+
+  Auf Dev: 7,1 → 1,1 Abfragen pro Sekunde, 3 % → 0,6 % eines Kerns.
+- **Speicher.** Python und die C-Bibliothek behalten Speicher, den die Arbeit
+  einmal gebraucht hat (Bilder, Video-Bilder). Ist die Warteschlange leer, gibt
+  der Worker ihn jetzt ans System zurück. Auf Dev nach 43 grossen Dateien:
+  548 MB → 164 MB (Leerlauf vorher 112 MB).
+
+Die beiden Indexe legt der erste Start von 3.11.1 an. An der Live-Kopie
+dauerte das 0,14 Sekunden.
+
+### Diagnose: was der Prozess tut
+
+Bisher liess sich von aussen nicht sehen, womit die App beschäftigt ist. Die
+Diagnose-API zeigt jetzt unter `process`:
+
+- CPU der letzten Minute, 5, 15 und 60 Minuten (in Prozent eines Kerns)
+- Speicher jetzt, Minimum und Maximum der letzten Stunde, Spitzenwert
+- wann der Worker zuletzt Speicher zurückgegeben hat und wie viel
+- welche Seiten in den letzten 5 Minuten abgerufen wurden (ein offenes
+  Dashboard fällt dort auf), ohne Namen einzelner Jobs
+
+Mit `?profile=<Sekunden>` (höchstens 30) nimmt sie eine Stichprobe: CPU je
+Thread, die Stellen im Code, an denen die Threads standen, und die
+SQL-Anweisungen nach Gesamtzeit, ohne ihre Parameter. Alles nur lesend.
+
+### Test
+
+`test_idle_load.py` (neu, 23 Prüfungen): Abfragepläne des Dashboards und des
+Immich-Abrufs, Abfragen pro Sekunde der laufenden App im Leerlauf, Diagnose
+`process` und `?profile=`, Start eines neuen Jobs innerhalb von 5 Sekunden,
+Speicher wird nach der Arbeit zurückgegeben. Vor der Korrektur waren 7
+Prüfungen rot.
+
 ## v3.11.0 — 2026-12-12
 
 ### Feature: Werkzeug „Alte Ablage aufräumen“

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, func
 
+import process_stats
 from ai_backends import auth_headers, set_aside, stored_key
 from config import config_manager
 from database import async_session
@@ -426,7 +427,22 @@ async def diagnostics(request: Request):
         # start on the page, behind the login; the stored results with
         # their folders are behind ?task=archive.
         "archive": await _archive(),
+        # The process itself (process_stats.py): memory, CPU over the last
+        # hour, requests of the last minutes; ?profile=<seconds> samples
+        # where the time goes (thread stacks, SQL statements).
+        "process": process_stats.snapshot(),
+        "profile": await _profile(request),
     })
+
+
+async def _profile(request: Request) -> dict | None:
+    wanted = (request.query_params.get("profile") or "").strip()
+    if not wanted:
+        return None
+    try:
+        return await process_stats.profile(float(wanted))
+    except ValueError:
+        return {"error": "profile=<seconds>"}
 
 
 async def _archive() -> dict | None:

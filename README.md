@@ -331,6 +331,17 @@ settings, job counts, the Immich and AI connectivity probes, the inbox
 directories, the most recent log entries, and the summary of the old-archive
 check.
 
+`process` tells what the app itself costs: CPU over the last minute to hour
+(in percent of one core), memory, threads, and which pages were requested in
+the last five minutes — an open dashboard shows up there. For a closer look,
+`?profile=<seconds>` (at most 30) samples where the time goes: CPU per thread,
+the code the threads were in, and the SQL statements by total time, without
+their parameters.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "https://your-host/api/diagnostics?profile=15"
+```
+
 Nothing can be changed through it, and no secret is ever returned — an API key
 or password shows up only as `set`, `unset`, or `undecryptable`. Without a
 valid token the endpoint answers `404`, so it does not advertise its own

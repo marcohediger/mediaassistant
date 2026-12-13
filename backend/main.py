@@ -11,6 +11,7 @@ from filewatcher import start_filewatcher
 from fileops import trash_maintenance
 from health_watcher import start_health_watcher
 import loop_watchdog
+import process_stats
 from recovery import reconcile_file_operations
 from routers import dashboard, setup, settings, logs, api, duplicates, review, diagnostics, tools, processing_sets, history, reruns, archive
 
@@ -60,6 +61,7 @@ async def lifespan(app: FastAPI):
     # LIBRARY_BASE_PATH end up in its first set.
     await migrate_to_sets()
     await truncate_wal()
+    process_stats.start()
     shutdown_event = asyncio.Event()
     watcher_task = asyncio.create_task(_supervise("filewatcher", _start_processing(shutdown_event)))
     health_task = asyncio.create_task(_supervise("health_watcher", start_health_watcher(shutdown_event)))

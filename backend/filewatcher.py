@@ -27,6 +27,9 @@ from worker import pipeline_worker
 logger = logging.getLogger("mediaassistant.filewatcher")
 
 TICK_S = 1.0
+# The active sets are read again this often, not on every tick; a manual
+# scan reads them at once.
+SETS_EVERY_S = 5.0
 CSV_RETRY_EVERY_S = 5.0
 
 # Flag for manual trigger (set via API): runs every active set once, now,
@@ -79,6 +82,8 @@ async def start_filewatcher(shutdown_event: asyncio.Event):
     import reruns
     feeder_task = asyncio.create_task(reruns.feeder(shutdown_event))
     last_csv = 0.0
+    sets: list[ProcessingSet] = []
+    sets_read = float("-inf")
 
     while not shutdown_event.is_set():
         manual = _manual_trigger.is_set()
@@ -91,7 +96,9 @@ async def start_filewatcher(shutdown_event: asyncio.Event):
 
         try:
             now = time.monotonic()
-            for ps in await _active_sets():
+            if manual or now - sets_read >= SETS_EVERY_S:
+                sets, sets_read = await _active_sets(), now
+            for ps in sets:
                 interval = max(float(ps.interval_s or 5), 1.0)
                 due = now - _last_run.get(ps.id, 0.0) >= interval
                 if manual or (due and is_within_schedule(ps)):

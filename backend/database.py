@@ -142,6 +142,12 @@ async def _migrate_columns(conn):
         # endpoints — both look up jobs by filename in batches.
         "CREATE INDEX IF NOT EXISTS idx_job_filename ON jobs(filename)",
         "CREATE INDEX IF NOT EXISTS idx_job_set_status ON jobs(set_id, status)",
+        # The dashboard's throughput (polled every 5 s by every open
+        # dashboard) and the Immich poll's "do we know this asset" (every
+        # minute) went through every job: live 2026-12-13, 90'000 jobs, a
+        # third of a CPU with an empty queue.
+        "CREATE INDEX IF NOT EXISTS idx_job_completed_at ON jobs(completed_at)",
+        "CREATE INDEX IF NOT EXISTS idx_job_immich_asset ON jobs(immich_asset_id)",
         # Rerun requests (models.Rerun / RerunItem); create_all makes them
         # with a new table, these cover a table made before an index existed.
         "CREATE INDEX IF NOT EXISTS idx_reruns_state ON reruns(state, id)",

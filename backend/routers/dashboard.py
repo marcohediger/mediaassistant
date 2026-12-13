@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select, func, or_
+from sqlalchemy import and_, case, select, func, or_
 from config import config_manager
 from database import DEFAULT_MODULES, async_session
 from models import Job, Module, InboxDirectory, ProcessingSet
@@ -404,29 +404,18 @@ async def _get_throughput(session, i18n: dict) -> dict:
     one_hour_ago = now - timedelta(hours=1)
     twenty_four_h_ago = now - timedelta(hours=24)
 
-    r5 = await session.execute(
-        select(func.count(Job.id)).where(
-            Job.completed_at >= five_min_ago,
-            Job.status.in_(completed_statuses),
-        )
-    )
-    count_5min = r5.scalar() or 0
+    # One query over the jobs completed in the last 24 hours (index on
+    # completed_at). The status is tested inside the sums on purpose: as a
+    # WHERE condition SQLite picked the status index and visited every
+    # finished job, three times per poll.
+    completed = Job.status.in_(completed_statuses)
 
-    r1h = await session.execute(
-        select(func.count(Job.id)).where(
-            Job.completed_at >= one_hour_ago,
-            Job.status.in_(completed_statuses),
-        )
-    )
-    count_1h = r1h.scalar() or 0
+    def count_since(since):
+        return func.coalesce(func.sum(case((and_(completed, Job.completed_at >= since), 1), else_=0)), 0)
 
-    r24h = await session.execute(
-        select(func.count(Job.id)).where(
-            Job.completed_at >= twenty_four_h_ago,
-            Job.status.in_(completed_statuses),
-        )
-    )
-    count_24h = r24h.scalar() or 0
+    count_5min, count_1h, count_24h = (await session.execute(
+        select(count_since(five_min_ago), count_since(one_hour_ago), count_since(twenty_four_h_ago))
+        .where(Job.completed_at >= twenty_four_h_ago))).one()
 
     # files per minute (last 5 min), files per hour (last hour), total last 24h
     files_per_min = round(count_5min / 5, 1) if count_5min else 0
@@ -463,7 +452,13 @@ async def _get_throughput(session, i18n: dict) -> dict:
     }
 
 
-async def _overview() -> dict:
+# What the live refresh shows of a recent job. The page itself renders
+# whole jobs (module strip, history); the refresh, every 5 s, must not load
+# the module results of 20 jobs each time.
+_RECENT_COLUMNS = (Job.debug_key, Job.filename, Job.status, Job.current_step, Job.error_message, Job.updated_at)
+
+
+async def _overview(*, whole_jobs: bool = True) -> dict:
     """Everything the dashboard shows; the page and its live refresh share it."""
     lang = await config_manager.get("ui.language", DEFAULT_LANGUAGE)
     i18n = load_lang(lang)
@@ -478,10 +473,11 @@ async def _overview() -> dict:
             select(func.count(Job.id)).where(*job_view.status_filter("acknowledged")))).scalar() or 0
 
         recent_result = await session.execute(
-            select(Job).where(or_(Job.status != "error", Job.error_acknowledged_at.is_(None)))
+            select(*((Job,) if whole_jobs else _RECENT_COLUMNS))
+            .where(or_(Job.status != "error", Job.error_acknowledged_at.is_(None)))
             .order_by(Job.updated_at.desc()).limit(20)
         )
-        recent_jobs = recent_result.scalars().all()
+        recent_jobs = recent_result.scalars().all() if whole_jobs else recent_result.all()
 
         throughput = await _get_throughput(session, i18n)
 
@@ -516,7 +512,7 @@ async def dashboard(request: Request):
 @router.get("/api/dashboard")
 async def dashboard_json():
     """JSON endpoint for live-updating the dashboard."""
-    data = await _overview()
+    data = await _overview(whole_jobs=False)
     data["recent_jobs"] = [
         {
             "debug_key": j.debug_key,
