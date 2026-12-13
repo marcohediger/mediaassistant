@@ -720,6 +720,8 @@ async def prepare_job_for_reprocess(
         is then left as it was (apart from a stale local target_path).
     """
     if move_file:
+        # A leftover of an earlier run would refuse the move below.
+        await fileops.settle_abandoned(job)
         source, notes = await find_source(job)
         if source is None:
             await log_warning("reprocess", f"{job.debug_key} Kein Exemplar für die Neuverarbeitung gefunden",

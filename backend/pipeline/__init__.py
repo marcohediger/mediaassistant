@@ -179,6 +179,11 @@ async def _run_pipeline(job_id: int):
             await park_job(session, job, services.STORAGE, runs.params_of(job).get("_rerun"))
             return
 
+        # Operations an earlier run of this job left open in the ledger
+        # (a module failed on a locked database, a crash) are settled before
+        # a module starts a new one on the same file.
+        await fileops.settle_abandoned(job)
+
         if reprocess.PREPARE_SOURCE in runs.params_of(job):
             # A retry dropped the old results and was cut short before its
             # file was in place (crash, R-10b): finish that first.

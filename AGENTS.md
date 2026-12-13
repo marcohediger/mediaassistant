@@ -419,7 +419,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-34: Verwaiste zurückholen** | Echter Upload, Zustand von Live nachgestellt (Ziel leer, automatisch verwaist) → „Verwaiste aufräumen“ → Job wieder `done`, Ziel nachgetragen |
 | **US-35: Kaputte Tags ohne Lösung** | Eines von Hand berichtigt (→), beim anderen die Bilder neu getaggt (↻): Auftrag „Neu ausführen“, Tag nur beim Bild mit Job entfernt, IA-05 neu |
 | **US-36: Duplikat-Gruppe ganz löschen** | Drei gleiche Dateien → „Alle löschen“ → gewachsene Gruppe abgelehnt, sonst alle Jobs `deleted`, Bild im Papierkorb von Immich, Kopien im Papierkorb des Sets, Gruppe weg von der Seite |
-| **US-37: Datenbank ausgelastet** | Schreibsperre der Datenbank während IA-08 bzw. ausserhalb eines Moduls (kurze Wartezeit nur im Testprozess) → Job wartet, Lauf unvollendet geschlossen, nichts nach `error/`; danach läuft er durch; Prüfung und Auto-Pause mit Health-Watcher |
+| **US-37: Datenbank ausgelastet** | Schreibsperre der Datenbank während IA-08, mitten in dessen Dateioperation bzw. ausserhalb eines Moduls (kurze Wartezeit nur im Testprozess) → Job wartet, Lauf unvollendet geschlossen, nichts nach `error/`; danach läuft er durch, die offen gebliebene Operation wird vorher abgeglichen; Prüfung und Auto-Pause mit Health-Watcher |
 | **US-38: Datei eines Fehler-Jobs neu eingelesen** | Job auf „Fehler“, Datei noch im Eingang → Scanner liest sie als neuen Job ein, dazu eine bytegleiche Kopie aus einem anderen Ordner → keiner wird Duplikat des Fehler-Jobs, die Kopie läuft durch, die neu eingelesene ist ihr Duplikat; Retry des Fehler-Jobs nennt den neuen Job |
 | **US-39: Empfehlung nur mit Datei** | Duplikat-Gruppe, deren Original ein Fehler-Job ohne Datei ist, gleiche Bilddaten → die Seite empfiehlt und „Automatisch bereinigen“ wählt ein Mitglied mit Datei (`_keep_choice`); Behalten legt ab, das Original ohne Datei wird gelöscht |
 | **US-40: Knöpfe im Hintergrund** | Zwei Gruppen „Behalten“ und ein Job löschen, wie die Seite sie schickt → sofort beantwortet, die Gruppe steht unter „In Bearbeitung“, zweiter Klick auf sie abgelehnt (`keep_busy`), die drei Aktionen laufen nacheinander (Systemlog), Ergebnis wie bisher |
@@ -524,7 +524,11 @@ Kurzfassung. Grundsätze, Datenmodell und die Risiken R-01 … R-26 stehen in
   geprüftes desselben Inhalts existiert und kein anderer Job darauf verweist.
 - **Abgleich beim Start.** `recovery.reconcile_file_operations()` gleicht
   offene `intent`-Zeilen gegen Platte und Immich ab, bevor der Worker
-  startet; erst danach werden unterbrochene Jobs eingereiht. Ein Schritt,
+  startet; erst danach werden unterbrochene Jobs eingereiht. **Und vor jedem
+  Lauf eines Jobs** (`fileops.settle_abandoned`, ab 3.11.2, auch vor
+  `prepare_job_for_reprocess`): Ein Modul, das an einer blockierten Datenbank
+  scheitert, lässt seine Operation genauso offen wie ein Absturz, ohne dass
+  die App neu startet. Ein Schritt,
   der nach einem Absturz neu läuft, holt sein schon erledigtes Ergebnis über
   `fileops.last_result()` (IA-08 und der Worker-Download nach einem
   abgebrochenen Ersetzen in Immich, R-10e).
@@ -884,6 +888,7 @@ Mantra:
 | Tag-Entfernung meldete Erfolg, war aber unvollständig | `list_tag_assets` folgte nur `nextCursor`; ältere Instanzen liefern nur `nextPage`. Es wurden je Tag nur die ersten 1000 Zuordnungen entfernt. | v2.32.16 |
 | `MA-2026-72262` … `-72292` | Grosse Kopie in den Eingang auf denselben Platten: Schreibzugriffe der Datenbank warteten über 10 min, 23 Jobs endeten als Fehler („database is locked“, „locking protocol“) | v3.8.4 |
 | `MA-2026-72281` (CIMG7177.JPG) und 9 weitere | Datei eines Fehler-Jobs neu eingelesen; IA-02 prüfte beim Original nur „liegt an seinem Pfad eine Datei“ — die des neuen Jobs. Neuer Job wurde Duplikat seiner eigenen Datei, Retry des alten Jobs fand nichts | v3.8.5 |
+| `MA-2026-93489` (WP_20150129_002.jpg) | Datenbank blockiert mitten im Ersetzen in Immich: Job geparkt, aber die Operation blieb im Protokoll offen — jeder weitere Lauf und Retry scheiterte an „bereits eine Operation offen“, bis die App neu startete | v3.11.2 |
 | `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.

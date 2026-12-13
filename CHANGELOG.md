@@ -1,5 +1,44 @@
 # Changelog
 
+## v3.11.2 — 2026-12-13
+
+### Fix: „bereits eine Operation offen“ nach einer blockierten Datenbank
+
+Live, MA-2026-93489 (`WP_20150129_002.jpg`): „Automatisch bereinigen“ behielt
+das Bild und wollte es in Immich ersetzen. Mitten im Ersetzen nahm die
+Datenbank keinen Schreibzugriff an (das NAS war ausgelastet). Der Job wurde
+richtig geparkt, die Pipeline pausierte mit „Datenbank ausgelastet“.
+
+Die angefangene Operation stand aber weiter als offen im Protokoll der
+Dateioperationen. Als die Pipeline weiterlief, scheiterte der Job dreimal an
+„Für … ist bereits eine Operation offen“: beim Fortsetzen, bei „Alle Fehler
+wiederholen“ und beim Retry. Auch nach `error/` liess er sich deshalb nicht
+verschieben. Verloren ging nichts: Die Datei lag in `reprocess/`, das alte Bild
+war unverändert in Immich. Erst der Neustart beim Update glich die Operation
+ab, danach lief der Job durch.
+
+Offene Operationen wurden bisher nur beim Start der App und einmal täglich
+abgeglichen. Das deckt einen Absturz ab, aber nicht ein Modul, das in der
+laufenden App an einer blockierten Datenbank scheitert. Jetzt gleicht die App
+die liegen gebliebenen Operationen eines Jobs ab, bevor er läuft und bevor
+seine Datei für einen neuen Lauf vorbereitet wird (Retry, „Behalten“, „Neu
+ausführen“). Es ist derselbe Abgleich gegen Platte und Immich wie beim Start,
+er löscht nichts:
+
+- Eine Operation eines Modul-Laufs wird sofort abgeglichen. Läuft kein Modul
+  des Jobs, kann sie nur ein Rest sein.
+- Eine Operation ohne Modul-Lauf (Vorbereitung eines Retry, Verschieben nach
+  `error/`) erst nach 60 Sekunden, damit eine Aktion, die noch an den Dateien
+  arbeitet, nicht gestört wird.
+
+### Test
+
+E2E US-37 erweitert (Teil E, 4 Prüfungen): Die Datenbank wird gesperrt, nachdem
+IA-08 seine Operation ins Protokoll geschrieben hat. Der Job wartet, die
+Operation steht offen, danach läuft er durch und die Datei liegt genau einmal
+in der Ablage. Vor der Korrektur endete er wie auf Live als Fehler.
+`test_fileops.py`: 5 neue Prüfungen zum Abgleich vor dem nächsten Lauf.
+
 ## v3.11.1 — 2026-12-13
 
 ### Performance: weniger Last, wenn nichts zu tun ist

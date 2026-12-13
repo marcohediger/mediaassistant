@@ -2786,8 +2786,41 @@ async def _reconcile_replace(entry: FileOp) -> tuple[str, str]:
     return "reconciled", note
 
 
-async def reconcile_open_intents(*, older_than_s: float = 0.0,
-                                 job_ids: list[int] | None = None) -> list[dict]:
+# An open operation of a job without a module run (a retry's preparation,
+# the move to error/) counts as abandoned after this long.
+ABANDONED_AFTER_S = 60
+
+
+async def settle_abandoned(job) -> list[dict]:
+    """Settle the operations of a job the ledger still lists as open
+    although nothing of the job runs: before its pipeline starts, and
+    before its file is prepared for a new run.
+
+    Not only a crash leaves one open. A module that fails on a database
+    taking no write leaves its operation behind the same way — the job
+    then waits as it should, but its next run met "bereits eine Operation
+    offen" on the same file, and so did every retry until the app was
+    restarted (live 2026-12-13, MA-2026-93489: a replace in Immich cut
+    short; the job ended as an error three times). An operation of a
+    module run is always a leftover here, since no module of the job runs;
+    one without a module run only once it is ABANDONED_AFTER_S old, so an
+    action still at work on the job's files is left alone.
+    """
+    jref = await _job_ref(job)
+    if jref.id is None:
+        return []
+    cutoff = datetime.now() - timedelta(seconds=ABANDONED_AFTER_S)
+    async with async_session() as session:
+        ids = (await session.execute(select(FileOp.id).where(
+            FileOp.job_id == jref.id, FileOp.state == "intent",
+            or_(FileOp.run_id.is_not(None), FileOp.created_at <= cutoff)))).scalars().all()
+    if not ids:
+        return []
+    return await reconcile_open_intents(op_ids=list(ids))
+
+
+async def reconcile_open_intents(*, older_than_s: float = 0.0, job_ids: list[int] | None = None,
+                                 op_ids: list[int] | None = None) -> list[dict]:
     """Settle ledger rows left open by a crash, against what is on disk and
     in Immich.
 
@@ -2798,12 +2831,14 @@ async def reconcile_open_intents(*, older_than_s: float = 0.0,
     reads. Each open row ends as 'reconciled' (the effect is there and
     registered) or 'failed'. A row whose check raised (Immich unreachable)
     stays open and is reported with state 'intent'. ``job_ids`` limits it
-    to some jobs.
+    to some jobs, ``op_ids`` to some rows.
     """
     cutoff = datetime.now() - timedelta(seconds=older_than_s)
     query = select(FileOp).where(FileOp.state == "intent", FileOp.created_at <= cutoff)
     if job_ids is not None:
         query = query.where(FileOp.job_id.in_(job_ids))
+    if op_ids is not None:
+        query = query.where(FileOp.id.in_(op_ids))
     async with async_session() as session:
         entries = (await session.execute(query.order_by(FileOp.id))).scalars().all()
     # A replace is judged by its upload and trash rows, so those go first.

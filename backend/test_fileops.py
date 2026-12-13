@@ -405,6 +405,43 @@ async def test_crash_move(set_id):
     report("Keine offene Absicht übrig", not await open_intents(job.id))
 
 
+async def test_settle_abandoned(set_id):
+    """An operation left open in a living process (a module that failed on
+    a locked database, live MA-2026-93489) is settled before the job's next
+    run — one of a module run at once, one without only when it is old."""
+    print("\n── Liegen gebliebene Operation vor dem nächsten Lauf abgleichen ──")
+    job = await new_job(set_id, 41)
+    src = f"{ROOT}/in41/s1.jpg"
+    write(src, blob("s1"))
+    await crash("intent", fileops.move(job, src, f"{ROOT}/lib41/", actor="test"))
+    res = await fileops.settle_abandoned(job)
+    report("ohne Modul-Lauf und frisch: bleibt offen (eine Aktion könnte noch daran arbeiten)",
+           res == [] and len(await open_intents(job.id)) == 1, str(res))
+    saved = fileops.ABANDONED_AFTER_S
+    fileops.ABANDONED_AFTER_S = 0
+    try:
+        res = await fileops.settle_abandoned(job)
+    finally:
+        fileops.ABANDONED_AFTER_S = saved
+    report("ohne Modul-Lauf und alt: abgeglichen, Quelle unverändert",
+           [r["state"] for r in res] == ["failed"] and not await open_intents(job.id) and read(src) == blob("s1"),
+           str(res))
+    token = fileops.CURRENT_RUN_ID.set(987654321)
+    try:
+        await crash("intent", fileops.move(job, src, f"{ROOT}/lib41/", actor="test"))
+    finally:
+        fileops.CURRENT_RUN_ID.reset(token)
+    [op] = await open_intents(job.id)
+    res = await fileops.settle_abandoned(job)
+    report("mit Modul-Lauf: sofort abgeglichen", op.run_id == 987654321 and [r["state"] for r in res] == ["failed"]
+           and not await open_intents(job.id), str(res))
+    moved = await fileops.move(job, src, f"{ROOT}/lib41/", actor="test")
+    report("danach geht die Operation auf derselben Datei wieder",
+           os.path.isfile(moved.location) and not os.path.exists(src), moved.location)
+    other = await new_job(set_id, 42)
+    report("ein Job ohne offene Operation: nichts zu tun", await fileops.settle_abandoned(other) == [])
+
+
 async def test_crash_trash(set_id):
     print("\n── Absturz beim Papierkorb + Abgleich ──")
     job = await new_job(set_id, 9)
@@ -721,6 +758,7 @@ async def main():
         await test_restore(job_d, moved_d, trashed_d)
         await test_purge(trashed_e)
         await test_crash_move(set_id)
+        await test_settle_abandoned(set_id)
         await test_crash_trash(set_id)
         await test_foreign_and_mismatch(set_id, job_a)
         await test_write_metadata(set_id)

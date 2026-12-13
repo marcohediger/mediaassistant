@@ -2924,6 +2924,70 @@ async def test_us37_database_busy():
         check("US37-09 danach läuft er durch", job.status in ("done", "review") and os.path.isfile(job.target_path or ""),
               f"{job.status} {job.error_message}")
 
+        # E: the lock comes after IA-08 began to file the picture: its
+        # operation is in the ledger as open and stays so (live 2026-12-13,
+        # MA-2026-93489: the job waited as it should, but every later run
+        # and every retry met "bereits eine Operation offen" until the app
+        # was restarted).
+        import fileops
+        from models import FileOp
+        from sqlalchemy import select
+        path_e = noise_jpg(f"{INBOX}/__e2e_us37e_{TS}.jpg")
+        CLEANUP_FILES.append(path_e)
+        key_e = f"E2E-US37E-{TS}"
+        job_e = await queued_job(set_id, path_e, key_e)
+        lock_e = DbLock(4)
+        state = {"armed": False, "taken": False}
+        real_crashpoint = fileops._crashpoint
+
+        def lock_after_intent(name):
+            if state["armed"] and not state["taken"] and name == "intent":
+                import threading
+                state["taken"] = True
+                lock_e.thread = threading.Thread(target=lock_e._hold, daemon=True)
+                lock_e.thread.start()
+                lock_e.held.wait(60)
+            real_crashpoint(name)
+
+        async def ia08_locked_mid_operation(job, session):
+            state["armed"] = True
+            try:
+                return await real_ia08(job, session)
+            finally:
+                state["armed"] = False
+
+        async def open_ops():
+            async with async_session() as s:
+                return [(o.op, o.state) for o in (await s.execute(select(FileOp).where(
+                    FileOp.job_id == job_e, FileOp.state == "intent"))).scalars().all()]
+        fileops._crashpoint = lock_after_intent
+        try:
+            async with ShortBusyTimeout(2):
+                with replaced_step("IA-05", ai_stand_in()), replaced_step("IA-08", ia08_locked_mid_operation):
+                    await worker._run_job(job_e, os.path.basename(path_e), key_e)
+                await lock_e.released()
+        finally:
+            fileops._crashpoint = real_crashpoint
+        job = await get_job(job_e)
+        left = await open_ops()
+        check("US37-12 Datenbank gesperrt mitten im Ablegen: Job wartet, kein Fehler, die Operation steht offen",
+              state["taken"] and job.status == "queued" and not job.error_message and len(left) == 1,
+              f"{job.status} {(job.error_message or '')[:200]} offen={left}")
+        with replaced_step("IA-05", ai_stand_in()):
+            await worker._run_job(job_e, os.path.basename(path_e), key_e)
+        job = await get_job(job_e)
+        CLEANUP_FILES.append(job.target_path or "")
+        check("US37-13 danach läuft er durch: die offene Operation wird vor dem Lauf abgeglichen",
+              job.status in ("done", "review") and not job.error_message and os.path.isfile(job.target_path or "")
+              and not await open_ops(), f"{job.status} {(job.error_message or '')[:200]} offen={await open_ops()}")
+        check("US37-14 Datei genau einmal in der Ablage, Eingang leer",
+              not os.path.exists(path_e) and len([f for _d, _s, fs in os.walk(f"{E2E_ROOT}/lib_us37")
+                                                  for f in fs if f.startswith(f"__e2e_us37e_{TS}")
+                                                  and not f.endswith(".xmp")]) == 1,
+              f"{[os.path.join(d, f) for d, _s, fs in os.walk(f'{E2E_ROOT}/lib_us37') for f in fs if 'us37e' in f]}")
+        res = await check_no_file_lost([job_e])
+        check("US37-15 Invariante: keine Datei verloren", res.ok, res.summary())
+
         # C: the check the health watcher asks.
         lock_c = DbLock(8)
         await lock_c.take()
