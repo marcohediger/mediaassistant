@@ -183,7 +183,7 @@ MediaAssistant works bidirectionally with Immich:
 
 Duplicates are detected automatically and placed in a review queue:
 
-- Side-by-side comparison with thumbnails, EXIF data, keywords, and quality scores
+- Side-by-side comparison with thumbnails, EXIF data, keywords, and quality scores; videos show duration and frame rate. **More details** opens codec, bit rate, lens, software, coordinates, folder and import time for all files of the group; values that differ stand out, and every row sits at the same height in all tiles
 - **Keep this** — a kept duplicate is filed again with the analysis of the group (no second AI run); a kept original gets the merged data directly in Immich. The other members go to the trash.
 - **Clean up automatically** — keeps the best file per group (only members that still have a file), in the background
 - **Not a duplicate** — re-processes the file through the full pipeline

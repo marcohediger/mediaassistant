@@ -44,6 +44,28 @@ router = APIRouter()
 # generate_thumbnail) consolidated into thumbnail_utils.py
 
 
+# What the comparison tiles show of a file ("#": the number, not ExifTool's text)
+_EXIFTOOL_ARGS = [
+    "-j",
+    "-ImageWidth", "-ImageHeight",
+    "-DateTimeOriginal", "-CreateDate",
+    "-Make", "-Model",
+    "-ISO", "-FNumber", "-ExposureTime", "-FocalLength",
+    "-Keywords", "-Subject",
+    "-ImageDescription",
+    "-GPSLatitude#", "-GPSLongitude#",
+    "-LensModel", "-Software",
+    "-Duration#", "-VideoFrameRate#", "-CompressorID", "-AvgBitrate#",
+]
+
+
+def _number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _parse_exiftool_entry(data: dict, filepath: str) -> dict:
     """Parse a single exiftool JSON entry into our info dict."""
     info = _empty_img_info()
@@ -60,6 +82,8 @@ def _parse_exiftool_entry(data: dict, filepath: str) -> dict:
         info["megapixel"] = round(int(w) * int(h) / 1_000_000, 1)
 
     date = data.get("DateTimeOriginal") or data.get("CreateDate") or ""
+    if str(date).startswith("0000"):
+        date = ""  # a video container without a date says 0000:00:00 00:00:00
     info["exif_date"] = date
     make = data.get("Make", "")
     model = data.get("Model", "")
@@ -75,8 +99,17 @@ def _parse_exiftool_entry(data: dict, filepath: str) -> dict:
     info["exif_keywords"] = kw
 
     info["exif_description"] = data.get("ImageDescription", "")
-    info["exif_has_gps"] = bool(data.get("GPSLatitude"))
+    info["gps_lat"], info["gps_lon"] = _number(data.get("GPSLatitude")), _number(data.get("GPSLongitude"))
+    info["exif_has_gps"] = bool(info["gps_lat"])
     info["exif_has_exif"] = bool(date or make or model)
+
+    info["lens"] = str(data.get("LensModel") or "")
+    info["software"] = str(data.get("Software") or "")
+    info["duration"] = _number(data.get("Duration"))
+    info["fps"] = _number(data.get("VideoFrameRate"))
+    info["video_codec"] = str(data.get("CompressorID") or "")
+    bitrate = _number(data.get("AvgBitrate"))
+    info["bitrate_kbps"] = round(bitrate / 1000) if bitrate else None
     return info
 
 
@@ -84,15 +117,7 @@ def _get_image_info(filepath: str) -> dict:
     """Get image dimensions, file size, EXIF details and keywords via exiftool."""
     try:
         result = subprocess.run(
-            ["exiftool", "-j",
-             "-ImageWidth", "-ImageHeight",
-             "-DateTimeOriginal", "-CreateDate",
-             "-Make", "-Model",
-             "-ISO", "-FNumber", "-ExposureTime", "-FocalLength",
-             "-Keywords", "-Subject",
-             "-ImageDescription",
-             "-GPSLatitude", "-GPSLongitude",
-             filepath],
+            ["exiftool", *_EXIFTOOL_ARGS, filepath],
             capture_output=True, timeout=10,
         )
         import json as _json
@@ -114,21 +139,11 @@ def _get_image_info_batch(filepaths: list[str]) -> dict[str, dict]:
 
     result_map = {fp: _empty_img_info() for fp in filepaths}
     import json as _json
-    exif_args = [
-        "-j",
-        "-ImageWidth", "-ImageHeight",
-        "-DateTimeOriginal", "-CreateDate",
-        "-Make", "-Model",
-        "-ISO", "-FNumber", "-ExposureTime", "-FocalLength",
-        "-Keywords", "-Subject",
-        "-ImageDescription",
-        "-GPSLatitude", "-GPSLongitude",
-    ]
     for i in range(0, len(existing), _EXIFTOOL_BATCH_SIZE):
         batch = existing[i:i + _EXIFTOOL_BATCH_SIZE]
         try:
             result = subprocess.run(
-                ["exiftool"] + exif_args + batch,
+                ["exiftool", *_EXIFTOOL_ARGS, *batch],
                 capture_output=True,
                 timeout=max(30, len(batch) * 2),
             )
@@ -278,7 +293,9 @@ async def _build_member(job, session, *, prefetched_info: dict | None = None, fi
         "folder_tags": folder_tags,
         "folder_path": dup_info.get("folder_path") or "",
         "folder_album": folder_album,
-        **img_info,
+        "source_label": job.source_label or "",
+        "created_at": job.created_at,
+        **_with_stored_facts(img_info, job),
     }
 
 
@@ -288,7 +305,34 @@ def _empty_img_info() -> dict:
         "exif_date": "", "exif_camera": "", "exif_iso": "", "exif_aperture": "",
         "exif_shutter": "", "exif_focal": "", "exif_keywords": [], "exif_description": "",
         "exif_has_gps": False, "exif_has_exif": False,
+        "gps_lat": None, "gps_lon": None, "lens": "", "software": "",
+        "duration": None, "fps": None, "video_codec": "", "bitrate_kbps": None,
     }
+
+
+def _with_stored_facts(info: dict, job) -> dict:
+    """`info` with what IA-01 stored when the job came in. The stored values
+    win: all members of a group are then measured the same way (ffprobe),
+    also the one that lies in Immich only, whose API names no codec, frame
+    rate or bit rate. Jobs without them keep what the file or Immich says."""
+    stored = (job.step_result or {}).get("IA-01")
+    stored = stored if isinstance(stored, dict) else {}
+    facts = {"duration": _number(stored.get("duration")), "fps": _number(stored.get("video_frame_rate")),
+             "video_codec": stored.get("video_codec"), "bitrate_kbps": stored.get("video_bitrate_kbps"),
+             "software": str(stored.get("software") or ""),
+             "gps_lat": _number(stored.get("gps_lat")), "gps_lon": _number(stored.get("gps_lon"))}
+    return {**info, **{k: v for k, v in facts.items() if v not in (None, "")}}
+
+
+def _immich_seconds(value) -> float | None:
+    """Duration of an asset: milliseconds in Immich 3, "0:00:04.520000" before."""
+    if isinstance(value, (int, float)):
+        return value / 1000
+    try:
+        hours, minutes, seconds = str(value).split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except ValueError:
+        return None
 
 
 async def _img_info_from_immich(asset_id: str, *, api_key: str | None = None) -> dict:
@@ -320,6 +364,9 @@ async def _img_info_from_immich(asset_id: str, *, api_key: str | None = None) ->
         focal = exif.get("focalLength")
         info["exif_focal"] = f"{focal} mm" if focal else ""
         info["exif_has_gps"] = bool(exif.get("latitude"))
+        info["gps_lat"], info["gps_lon"] = _number(exif.get("latitude")), _number(exif.get("longitude"))
+        info["lens"] = exif.get("lensModel") or ""
+        info["duration"] = _immich_seconds(data.get("duration"))
         info["exif_has_exif"] = bool(info["exif_date"] or make or model)
 
         # Tags from Immich
@@ -590,6 +637,52 @@ def _date_label(value) -> str:
     return f"{date} {m.group(4)}:{m.group(5)}" if m.group(4) else date
 
 
+def _duration_label(seconds) -> str:
+    """4.52 -> '4.5 s', 65 -> '1:05', 3725 -> '1:02:05'."""
+    if not seconds:
+        return ""
+    if seconds < 59.95:
+        return f"{round(seconds, 1):g} s"
+    minutes, secs = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+# ffprobe's name or the container's id -> what people know the codec by
+_CODEC_LABELS = {
+    "h264": "H.264", "avc1": "H.264", "hevc": "HEVC (H.265)", "hvc1": "HEVC (H.265)", "hev1": "HEVC (H.265)",
+    "mpeg4": "MPEG-4", "mp4v": "MPEG-4", "mpeg2video": "MPEG-2", "mpeg1video": "MPEG-1", "mjpeg": "Motion JPEG",
+    "h263": "H.263", "s263": "H.263", "vp8": "VP8", "vp9": "VP9", "av1": "AV1", "av01": "AV1", "prores": "ProRes",
+}
+
+
+def _bitrate_label(kbps) -> str:
+    if not kbps:
+        return ""
+    return f"{kbps / 1000:.1f} Mbit/s" if kbps >= 1000 else f"{kbps:g} kbit/s"
+
+
+# Collapsed part of a comparison tile ("Weitere Angaben"): row, its icon (the
+# label is t.duplicates.detail_<row>). A row shows when one file has a value.
+_DETAIL_ROWS = (("codec", "cpu"), ("bitrate", "activity"), ("lens", "camera"), ("software", "settings"),
+                ("coords", "map-pin"), ("folder", "folder"), ("source", "inbox"), ("added", "clock"))
+
+
+def _detail_values(m: dict) -> dict:
+    codec = str(m.get("video_codec") or "")
+    coords = m.get("gps_lat") is not None and m.get("gps_lon") is not None
+    return {
+        "codec": _CODEC_LABELS.get(codec.lower(), codec.upper()) if m["is_video"] else "",
+        "bitrate": _bitrate_label(m.get("bitrate_kbps")) if m["is_video"] else "",
+        "lens": m.get("lens") or "",
+        "software": m.get("software") or "",
+        "coords": f"{m['gps_lat']:.4f}, {m['gps_lon']:.4f}" if coords else "",
+        "folder": m.get("folder_path") or "",
+        "source": m.get("source_label") or "",
+        "added": m["created_at"].strftime("%Y-%m-%d %H:%M") if m.get("created_at") else "",
+    }
+
+
 # Metadata chips of the comparison tiles: chip key -> member field
 _DISPLAY_META_FIELD = {"gps": "exif_has_gps", "exif": "exif_has_exif",
                        "description": "exif_description", "keywords": "exif_keywords"}
@@ -598,9 +691,11 @@ _DISPLAY_META_FIELD = {"gps": "exif_has_gps", "exif": "exif_has_exif",
 def _annotate_for_display(members: list[dict]) -> None:
     """Presentation-only facts for the comparison tiles.
 
-    Marks the largest resolution / file size of a group (only when the
-    members differ) and which metadata chips a member has that another
-    one lacks. Nothing here influences keep, batch clean or the quality score.
+    Marks the largest resolution / file size and the longest video of a
+    group (only when the members differ) and which metadata chips a member
+    has that another one lacks; the rows of "Weitere Angaben" are the same
+    in every tile, values that differ are marked. Nothing here influences
+    keep, batch clean or the quality score.
     """
     def pixels(m):
         return (m.get("width") or 0) * (m.get("height") or 0)
@@ -617,6 +712,22 @@ def _annotate_for_display(members: list[dict]) -> None:
         m["meta_extra"] = [
             k for k in m["meta_have"]
             if any(not o.get(_DISPLAY_META_FIELD[k]) for o in members if o is not m)
+        ]
+        m["is_video"] = f".{m['ext'].lower()}" in VIDEO_EXTENSIONS
+
+    # A second apart is another cut; less is how a re-encoding rounds.
+    lengths = [m.get("duration") or 0 for m in members if m["is_video"]]
+    cut = len(lengths) > 1 and max(lengths) - min(lengths) >= 1
+    values = [_detail_values(m) for m in members]
+    for m, own in zip(members, values):
+        length = m.get("duration") or 0
+        m["duration_label"] = _duration_label(length) if m["is_video"] else ""
+        m["fps_label"] = f"{round(m['fps'], 2):g} fps" if m["is_video"] and m.get("fps") else ""
+        m["is_top_duration"] = m["is_video"] and cut and max(lengths) - length < 1
+        m["details"] = [
+            {"key": key, "icon": icon, "value": own[key],
+             "differs": key != "added" and len({v[key] for v in values}) > 1}
+            for key, icon in _DETAIL_ROWS if any(v[key] for v in values)
         ]
 
 

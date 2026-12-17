@@ -403,7 +403,18 @@
     "msg_delete_group_done": "The group of {name} is deleted: {n} files in the trash.",
     "msg_delete_group_partial": "The group of {name} is deleted ({n} files), but not everything went to the trash: {detail}",
     "msg_delete_group_changed": "The group of {name} was not deleted: it has changed in the meantime. Nothing was deleted — please look at it again.",
-    "msg_delete_group_refused": "The group of {name} was not deleted: {detail}. Nothing was deleted."
+    "msg_delete_group_refused": "The group of {name} was not deleted: {detail}. Nothing was deleted.",
+    "fact_duration": "Duration",
+    "more_details": "More details",
+    "detail_differs": "differs within the group",
+    "detail_codec": "Codec",
+    "detail_bitrate": "Bit rate",
+    "detail_lens": "Lens",
+    "detail_software": "Software",
+    "detail_coords": "Coordinates",
+    "detail_folder": "Folder",
+    "detail_source": "Input",
+    "detail_added": "Added"
   },
   "settings": {
     "title": "Settings",

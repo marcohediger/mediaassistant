@@ -403,7 +403,18 @@
     "msg_delete_group_done": "Die Gruppe von {name} ist gelöscht: {n} Dateien im Papierkorb.",
     "msg_delete_group_partial": "Die Gruppe von {name} ist gelöscht ({n} Dateien), aber nicht alles kam in den Papierkorb: {detail}",
     "msg_delete_group_changed": "Die Gruppe von {name} wurde nicht gelöscht: Sie hat sich inzwischen verändert. Es wurde nichts gelöscht — bitte noch einmal ansehen.",
-    "msg_delete_group_refused": "Die Gruppe von {name} wurde nicht gelöscht: {detail}. Es wurde nichts gelöscht."
+    "msg_delete_group_refused": "Die Gruppe von {name} wurde nicht gelöscht: {detail}. Es wurde nichts gelöscht.",
+    "fact_duration": "Dauer",
+    "more_details": "Weitere Angaben",
+    "detail_differs": "unterscheidet sich in der Gruppe",
+    "detail_codec": "Codec",
+    "detail_bitrate": "Bitrate",
+    "detail_lens": "Objektiv",
+    "detail_software": "Software",
+    "detail_coords": "Koordinaten",
+    "detail_folder": "Ordner",
+    "detail_source": "Eingang",
+    "detail_added": "Eingelesen"
   },
   "settings": {
     "title": "Einstellungen",

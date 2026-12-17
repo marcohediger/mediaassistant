@@ -20,7 +20,8 @@
 .dp-group-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 0.15rem 0.45rem; margin-top: 0.15rem; }
 .dp-group-sub .ui-mono { font-size: var(--ui-fs-xs); color: var(--text-muted); }
 .dp-group-sub .ui-mono:hover { color: var(--primary); }
-.dp-group-kind { gap: 0.35rem; }
+/* May shrink, so badges and "delete all" wrap on a phone instead of running out */
+.dp-group-kind { flex: 0 1 auto; gap: 0.35rem; }
 .dp-group-body { padding: 1rem; }
 /* A group or file being resolved in the background (MA.work): dimmed, its buttons off */
 .dp-group.is-busy .dp-thumbs, .dp-thumb.is-busy { opacity: 0.55; }
@@ -55,6 +56,20 @@
 .dp-meta .ui-tag { height: 1.3rem; padding: 0 0.4rem; gap: 0.25rem; font-size: var(--ui-fs-2xs); max-width: 100%; }
 .dp-meta .ui-tag > .ui-truncate { max-width: 9rem; }
 
+/* "Weitere Angaben": closed; equal values stay quiet, differing ones stand out */
+.dp-more {
+    display: inline-flex; align-items: center; gap: 0.3rem; justify-self: start; align-self: flex-start;
+    margin: 0; padding: 0; border: 0; background: none; cursor: pointer;
+    font: inherit; font-size: var(--ui-fs-xs); color: var(--text-muted); border-radius: var(--ui-radius-xs);
+}
+.dp-more:hover { color: var(--text); }
+.dp-more:focus-visible { outline: none; box-shadow: var(--ui-focus-ring); }
+.dp-more > .ui-i { flex: none; transition: transform 0.15s; }
+.dp-more[aria-expanded="true"] > .ui-i { transform: rotate(90deg); }
+.dp-details[hidden] { display: none; }
+.dp-details .dp-fact dd { color: var(--text-muted); white-space: normal; overflow-wrap: anywhere; }
+.dp-details .dp-fact dd.is-diff { color: var(--text); font-weight: 600; }
+
 .dp-keywords .ui-tag { max-width: 11rem; }
 .dp-desc {
     margin: 0; font-size: var(--ui-fs-xs); line-height: 1.5; color: var(--text-muted);
@@ -75,6 +90,35 @@
 .dp-actions { gap: 0.35rem; }
 .dp-action-form { margin: 0; display: flex; }
 .dp-actions .ui-btn[aria-busy="true"] { pointer-events: none; opacity: 0.8; }
+
+/* Comparison: the tiles of a group share one grid, so every section (each
+   fact, the keywords, the description, the path, the buttons) starts at the
+   same height in all of them; the tallest one sets the row. A section no
+   tile has takes no space, hence margins instead of gaps. The row counts
+   come from _dup_group.html. Without subgrid the tiles stay as they are. */
+@supports (grid-template-rows: subgrid) {
+    .dp-thumbs { --dp-band: 1rem; row-gap: 0; margin-bottom: calc(-1 * var(--dp-band)); }
+    .dp-thumb {
+        display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid;
+        grid-row: span var(--dp-rows); margin-bottom: var(--dp-band);
+    }
+    .dp-thumb > .ui-thumb-media { grid-row: 1; }
+    .dp-thumb > .ui-thumb-body {
+        display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; gap: 0;
+        grid-row: 2 / span var(--dp-body); align-content: normal;
+    }
+    .dp-thumb > .dp-actions { grid-row: -2 / -1; margin-top: 0; align-content: flex-start; }
+    .dp-thumb .dp-facts { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; gap: 0; }
+    .dp-thumb .dp-details[hidden] { display: none; }
+    .dp-thumb .dp-fact { margin-bottom: 0.3rem; }
+    .dp-name { grid-row: 1; margin-bottom: 0.5rem; }
+    .dp-main { grid-row: 2 / span var(--dp-facts); }
+    .dp-more { grid-row: calc(2 + var(--dp-facts)); margin: 0.2rem 0 0.35rem; }
+    .dp-details { grid-row: span var(--dp-details) / -4; }
+    .dp-keywords { grid-row: -4 / -3; align-content: flex-start; margin-top: 0.35rem; }
+    .dp-desc { grid-row: -3 / -2; align-self: start; margin-top: 0.5rem; }
+    .dp-where { grid-row: -2 / -1; margin-top: 0.5rem; }
+}
 
 /* Pagination */
 .dp-pagination { gap: 0.3rem; margin-top: 1.5rem; }
@@ -97,6 +141,10 @@
         overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
     }
     .dp-facts { font-size: var(--ui-fs-xs); }
+    .dp-thumbs { --dp-band: 0.65rem; }
+    /* "Weitere Angaben": an icon alone does not say what "16.1.1" is */
+    .dp-details .dp-fact { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .dp-details .dp-fact-label { position: static; width: auto; height: auto; margin: 0; clip: auto; }
     .dp-actions .dp-action-form, .dp-actions .ui-btn { flex: 1 1 100%; }
     /* Recommended badge: star only, the tile border and button carry the rest */
     .dp-recommended .dp-badge-text {

@@ -39,6 +39,7 @@ Stories:
   US-41: Videos ohne Schreibzugriff (.mts, .wmv, .webm, .m2ts) → eingelesen, KI-Bilder, Tags in Immich bzw. Sidecar
   US-42: Zwei Spender teilen eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job liegen
   US-43: Alte Ablage: Original eines Bilds in Immich erkannt und gelöscht, die anderen bleiben
+  US-44: Duplikat-Seite nennt Dauer, Bildrate und weitere Angaben zweier ähnlicher Videos
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -3621,6 +3622,56 @@ async def test_us43_old_archive():
             os.rmdir(root)
 
 
+async def test_us44_tile_facts():
+    """US-44: two videos of the same scene, one cut shorter — alike in the
+    picture, resolution and name (user request 2026-12-17, live MA-2026-32464
+    / -93639). The duplicates page names the duration and frame rate of both,
+    from what the import measured, the longer one marked."""
+    print("\n-- US-44: Duplikat-Seite nennt Dauer und weitere Angaben --")
+    import subprocess
+    from config import config_manager
+    from test_dup_page_errors import group_tiles, tile_facts
+    frames_before = await config_manager.get("video.thumbnail_enabled", False)
+    async with RerunStage():
+        await config_manager.set("video.thumbnail_enabled", True)
+        try:
+            set_id = await e2e_set("us44", target_mode="immich", write_mode="sidecar")
+            still = f"{E2E_ROOT}/us44_still.jpg"
+            os.makedirs(E2E_ROOT, exist_ok=True)
+            make_unique_jpg(still)
+            jobs = []
+            with replaced_step("IA-05", ai_stand_in()):
+                for folder, seconds, quality in (("Ferien", 8, "18"), ("Auswahl", 3, "30")):
+                    os.makedirs(f"{INBOX}/us44/{folder}", exist_ok=True)
+                    path = f"{INBOX}/us44/{folder}/__e2e_us44_{TS}.MOV"
+                    subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", "10", "-t", str(seconds),
+                                    "-i", still, "-c:v", "libx264", "-crf", quality, "-pix_fmt", "yuv420p", "-g", "5", path],
+                                   check=True, capture_output=True, timeout=60)
+                    CLEANUP_FILES.append(path)
+                    job = await get_job(await create_and_run_job(os.path.basename(path), path, use_immich=True,
+                                                                 set_id=set_id))
+                    if job.immich_asset_id and job.status != "duplicate":
+                        CLEANUP_ASSETS.append(job.immich_asset_id)
+                    CLEANUP_FILES.append(job.original_path or "")
+                    jobs.append(job)
+            full, short = jobs
+            check("US44-01 Vorbereitung: langes Video in Immich, kurzes als Duplikat erkannt",
+                  full.immich_asset_id and full.status in ("done", "review") and short.status == "duplicate",
+                  f"{full.status} / {short.status} {(short.step_result or {}).get('IA-02')}")
+            tiles = await group_tiles(full.debug_key, short.debug_key)
+            rows = [tile_facts(tiles[j.debug_key]) for j in jobs]
+            facts = [{name: text for name, text, _ in r} for r in rows]
+            check("US44-02 die Seite nennt Dauer und Bildrate beider Videos",
+                  [f.get("video") for f in facts] == ["8 s · 10 fps", "3 s · 10 fps"], f"{[f.get('video') for f in facts]}")
+            check("US44-03 das längere ist hervorgehoben",
+                  ["dp-top" in next(c for n, _, c in r if n == "video") for r in rows] == [True, False])
+            check("US44-04 weitere Angaben: Codec, Bitrate und Ordner beider Videos",
+                  all(f.get("codec") == "H.264" and "bit/s" in f.get("bitrate", "") for f in facts)
+                  and [f.get("folder") for f in facts] == ["us44/Ferien", "us44/Auswahl"], f"{facts}")
+        finally:
+            await config_manager.set("video.thumbnail_enabled", frames_before)
+
+
 async def _last_log_id():
     from database import async_session
     from models import SystemLog
@@ -4164,6 +4215,7 @@ async def main():
         test_us41_unwritable_videos,
         test_us42_shared_donor_file,
         test_us43_old_archive,
+        test_us44_tile_facts,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

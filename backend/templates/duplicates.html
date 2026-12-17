@@ -207,6 +207,17 @@ function dpFinished(entry) {
     if (container && !container.querySelector('.dp-group')) window.location.reload();
 }
 
+// "Weitere Angaben" opens and closes in all tiles of a group together, so
+// the same rows stand side by side
+document.addEventListener('click', (ev) => {
+    const button = ev.target.closest('.dp-more');
+    const group = button && button.closest('.dp-group');
+    if (!group) return;
+    const open = button.getAttribute('aria-expanded') !== 'true';
+    group.querySelectorAll('.dp-more').forEach((b) => { b.setAttribute('aria-expanded', String(open)); });
+    group.querySelectorAll('.dp-details').forEach((d) => { d.hidden = !open; });
+});
+
 document.addEventListener('DOMContentLoaded', () => {
     dpWork = MA.work.watch({
         url: '/api/duplicates/work', seq: DP_WORK.seq, pending: DP_WORK.pending,

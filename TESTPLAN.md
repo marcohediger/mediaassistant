@@ -28,7 +28,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 
 | Skript | Was | Teile / Argumente |
 |---|---|---|
-| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-43 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
+| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-44 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
 | `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen (auch am gebauten Image) | — |
 | `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
@@ -59,7 +59,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | `test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung über die Diagnose-API (`?task=`, `?status=&since=`), zu Unrecht Verwaiste | `B T O R A W` |
 | `test_archive.py` | Werkzeug „Alte Ablage aufräumen“: Seite, Prüfen, Löschen, Diagnose, `fileops`-Sperre, Abbrechen | `P C D G F X` |
 | `test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich (geteiltes Asset, Übertragung, Analyse-Kopie, Altbestand, „Alle löschen“) | `D6 … D14` |
-| `test_dup_page_errors.py` | Duplikat-Seite und Duplikat-Fehler gegen echtes Immich | `L P M C V T A` |
+| `test_dup_page_errors.py` | Duplikat-Seite und Duplikat-Fehler gegen echtes Immich | `L P M C V T A I` |
 | `test_keep_flow.py` | „Behalten“ und „Kein Duplikat“ mit alten `folder_tags`, echte Router-Funktionen | — |
 | `test_v29_merge.py` | Daten-Merge der Duplikat-Auflösung (FTAG-38 … FTAG-50), Ordner als rohe Pfade | — |
 | `test_v29_stress.py` | Stress und Edge-Cases (Abschnitt 12c) gegen echtes Immich | — |
@@ -300,6 +300,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 - **WEB-34b:** ORIGINAL-Badge = ältester Job (niedrigste ID), nicht DB-Status
 - **WEB-35b:** Pagination mit Seitenzahlen + Dropdown statt Lazy-Loading
 - **WEB-36b:** Buttons: Re-Evaluate Qualität / Batch-Clean (diese Seite) / Batch-Clean Alle; je Gruppe „Alle löschen“ (`/api/duplicates/delete-group`, seit 3.8.3, US-36)
+- **WEB-36c:** Kacheln: Dauer und Bildrate bei Videos direkt sichtbar, „Weitere Angaben“ zugeklappt und in der ganzen Gruppe gemeinsam geöffnet, abweichende Werte hervorgehoben, gleiche Zeilen auf gleicher Höhe (`test_dup_page_errors.py` I, US-44)
 - **WEB-37b:** Batch-Clean merged Metadaten (GPS, Datum, Keywords, Description) von schlechteren
 - **WEB-38b:** Batch-Clean promoted Duplikate: Analyse-Steps kopiert, reprocess + IA-07/08
 - **WEB-39b:** "Dieses behalten" merged Metadaten, bevor die Spender in den Papierkorb gehen
@@ -1301,3 +1302,4 @@ Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 | US-41 | Videos ohne Schreibzugriff | `.mts`, `.wmv`, `.webm`, `.m2ts` → eingelesen, KI-Bilder, Tags in Immich (Sidecar bzw. API) bzw. Sidecar in der Ablage, Datei unverändert |
 | US-42 | Spender teilen eine Datei | zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job; Reparatur beim Start |
 | US-43 | Alte Ablage | Original eines Bilds in Immich (Sidecar-Modus, unverändert hochgeladen) erkannt und gelöscht; die anderen bleiben (direkter Modus: andere Prüfsumme) |
+| US-44 | Angaben auf der Duplikat-Seite | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate, Ordner |

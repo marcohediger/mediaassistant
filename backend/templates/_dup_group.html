@@ -9,8 +9,9 @@
 {% set orig = (group.members | selectattr('is_original') | first) or group.members[0] %}
 {% set others_n = group.members | length - 1 %}
 {# Exposure row only when at least one file has exposure data, so the rows of all tiles line up #}
-{% set ns_group = namespace(shot=false) %}
-{% for m in group.members %}{% if m.exif_iso or m.exif_aperture or m.exif_shutter or m.exif_focal %}{% set ns_group.shot = true %}{% endif %}{% endfor %}
+{# The duration row the same way: in a group with a video #}
+{% set ns_group = namespace(shot=false, video=false) %}
+{% for m in group.members %}{% if m.exif_iso or m.exif_aperture or m.exif_shutter or m.exif_focal %}{% set ns_group.shot = true %}{% endif %}{% if m.is_video %}{% set ns_group.video = true %}{% endif %}{% endfor %}
 <section class="ui-card dp-group" aria-labelledby="dp-g-{{ group.original_key }}">
     <div class="ui-card-head dp-group-head">
         <div class="ui-card-head-text">
@@ -51,7 +52,13 @@
     </div>
 
     <div class="ui-card-body dp-group-body">
-        <div class="ui-thumbs dp-thumbs">
+        {# The tiles share one grid (duplicates.css), so every section starts at
+           the same height in all of them. It needs the rows of each tile: file,
+           resolution, date, camera and metadata, plus duration and exposure
+           where the group has them; then the rows of "Weitere Angaben". #}
+        {% set fact_rows = 5 + (1 if ns_group.video else 0) + (1 if ns_group.shot else 0) %}
+        {% set detail_rows = [group.members[0].details | length, 1] | max %}
+        <div class="ui-thumbs dp-thumbs" style="--dp-facts: {{ fact_rows }}; --dp-details: {{ detail_rows }}; --dp-body: {{ fact_rows + detail_rows + 5 }}; --dp-rows: {{ fact_rows + detail_rows + 7 }}">
         {% for member in group.members %}
         <article class="ui-thumb dp-thumb{{ ' is-success' if member.is_quality_best }}" aria-label="{{ member.filename }}">
             {% if member.immich_asset_id %}
@@ -99,9 +106,9 @@
             {% endif %}
 
             <div class="ui-thumb-body">
-                <div class="ui-copyable"><p class="ui-thumb-title" title="{{ member.filename }}">{{ member.filename }}</p>{{ copy_btn(member.filename, 'name') }}</div>
+                <div class="ui-copyable dp-name"><p class="ui-thumb-title" title="{{ member.filename }}">{{ member.filename }}</p>{{ copy_btn(member.filename, 'name') }}</div>
 
-                <dl class="dp-facts">
+                <dl class="dp-facts dp-main">
                     <div class="dp-fact">
                         <dt title="{{ d.fact_file }}">{{ icon('file', 14) }}<span class="dp-fact-label">{{ d.fact_file }}</span></dt>
                         <dd>{{ member.ext or '—' }}{% if member.size_label %} · <span class="{{ 'dp-top' if member.is_top_size }}"{% if member.is_top_size %} title="{{ d.top_title }}"{% endif %}>{{ member.size_label }}</span>{% endif %}</dd>
@@ -110,6 +117,13 @@
                         <dt title="{{ d.resolution }}">{{ icon('image', 14) }}<span class="dp-fact-label">{{ d.resolution }}</span></dt>
                         <dd{% if member.width %} title="{{ member.width }} × {{ member.height }} · {{ member.megapixel }} MP"{% endif %}>{% if member.width %}<span class="{{ 'dp-top' if member.is_top_px }}"{% if member.is_top_px %} title="{{ d.top_title }}"{% endif %}>{{ member.width }} × {{ member.height }}</span> · {{ member.megapixel }} MP{% else %}—{% endif %}</dd>
                     </div>
+                    {% if ns_group.video %}
+                    {% set clip = [member.duration_label, member.fps_label] | select | join(' · ') %}
+                    <div class="dp-fact" data-fact="video">
+                        <dt title="{{ d.fact_duration }}">{{ icon('video', 14) }}<span class="dp-fact-label">{{ d.fact_duration }}</span></dt>
+                        <dd{% if clip %} title="{{ clip }}"{% endif %}>{% if clip %}{% if member.duration_label %}<span class="{{ 'dp-top' if member.is_top_duration }}"{% if member.is_top_duration %} title="{{ d.top_title }}"{% endif %}>{{ member.duration_label }}</span>{% if member.fps_label %} · {% endif %}{% endif %}{{ member.fps_label }}{% else %}—{% endif %}</dd>
+                    </div>
+                    {% endif %}
                     <div class="dp-fact">
                         <dt title="{{ d.date }}">{{ icon('calendar', 14) }}<span class="dp-fact-label">{{ d.date }}</span></dt>
                         <dd{% if member.exif_date %} title="{{ member.exif_date }}"{% endif %}>{{ member.date_label or '—' }}</dd>
@@ -140,6 +154,20 @@
                         </dd>
                     </div>
                 </dl>
+
+                {% if member.details %}
+                <button type="button" class="dp-more" aria-expanded="false" aria-controls="dp-m-{{ member.debug_key }}"
+                        aria-label="{{ d.more_details }}: {{ member.filename }}">{{ icon('chevron-right', 14) }}{{ d.more_details }}</button>
+                <dl class="dp-facts dp-details" id="dp-m-{{ member.debug_key }}" hidden>
+                    {% for row in member.details %}
+                    {% set label = d['detail_' ~ row.key] %}
+                    <div class="dp-fact" data-fact="{{ row.key }}">
+                        <dt title="{{ label }}">{{ icon(row.icon, 14) }}<span class="dp-fact-label">{{ label }}</span></dt>
+                        <dd class="{{ 'is-diff' if row.differs }}" title="{{ row.value }}{% if row.differs %}{{ ' — ' if row.value }}{{ d.detail_differs }}{% endif %}">{{ row.value or '—' }}</dd>
+                    </div>
+                    {% endfor %}
+                </dl>
+                {% endif %}
 
                 {% if member.exif_keywords %}
                 <div class="ui-tags dp-keywords">

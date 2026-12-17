@@ -27,13 +27,20 @@ Four reports from the live system (3.0.1):
   A  "Automatisch bereinigen" with no group it may clean (live 2026-12-09:
      51 groups, all similar or videos): the button stays, its menu says why
      and both entries are off; without any group there is no button.
+  I  What a tile says about the file (user request 2026-12-17: two videos
+     alike but for their size, the page named no duration): videos show
+     duration and frame rate, the longest marked; "Weitere Angaben" (closed)
+     holds codec, bit rate, lens, software, coordinates, inbox
+     folder and when the file came in — the same rows in every tile of a
+     group, values that differ stand out. From the job's own results, else
+     the file or Immich.
 
 Jobs carry debug keys MA-2099-… (never the counter's year), their files lie
 in a sandbox under /app/data (not scanned by the filewatcher); the pipeline
 is paused while the test runs. Cleanup in finally: jobs with their register
 rows (delete_test_jobs), the config keys, the sandbox, the uploaded assets.
 
-Run via:  docker exec mediaassistant-dev python /app/test_dup_page_errors.py [L P M C V T A]
+Run via:  docker exec mediaassistant-dev python /app/test_dup_page_errors.py [L P M C V T A I]
 """
 import asyncio
 import os
@@ -644,7 +651,153 @@ async def test_clean_button(ctx):
     check("A-05 ohne Gruppen: kein Knopf", 'aria-controls="dp-clean-menu"' not in html_text)
 
 
-SECTIONS = {"L": test_lightbox, "P": test_public_link, "M": test_retry_message, "C": test_cleanup,
+# ──────────────────────────────────────────────────────────────
+# I: what a tile says about the file
+# ──────────────────────────────────────────────────────────────
+async def group_tiles(*keys):
+    """{debug key: its tile's HTML} from the page the browser gets."""
+    import re
+    page = 1
+    while True:
+        html_text = (await http("GET", f"/duplicates?page={page}")).text
+        tiles = {k: t for t in html_text.split("<article ")[1:] for k in keys if f"/logs/job/{k}" in t}
+        if len(tiles) == len(keys):
+            return tiles
+        pages = [int(n) for n in re.findall(r"[?&]page=(\d+)", html_text)]
+        if page >= max(pages, default=1):
+            raise Precondition(f"Gruppe {keys} nicht auf der Seite ({page} Seiten)")
+        page += 1
+
+
+async def group_grid(key):
+    """{"facts": n, "details": n}: the rows the group's grid is laid out for."""
+    import re
+    page = 1
+    while page < 100:
+        html_text = (await http("GET", f"/duplicates?page={page}")).text
+        for section in html_text.split("<section ")[1:]:
+            if f"/logs/job/{key}" in section:
+                found = re.search(r"--dp-facts:\s*(\d+);\s*--dp-details:\s*(\d+)", section)
+                return {"facts": int(found.group(1)), "details": int(found.group(2))} if found else {}
+        page += 1
+    return {}
+
+
+def tile_facts(tile):
+    """[(row, text, classes of its value)] of a tile, in order."""
+    import html
+    import re
+    rows = []
+    for name, dd_attrs, body in re.findall(r'data-fact="(\w+)".*?<dd([^>]*)>(.*?)</dd>', tile, re.S):
+        marks = re.findall(r'class="([^"]*)"', dd_attrs + body)
+        rows.append((name, " ".join(html.unescape(re.sub(r"<[^>]+>", "", body)).split()), " ".join(marks)))
+    return rows
+
+
+async def test_tile_facts(ctx):
+    print("\n── I: Angaben zur Datei auf der Duplikat-Seite ──")
+    import re
+    import subprocess
+    from pipeline.step_ia01_exif import _run_ffprobe
+
+    async def pair(a, b):
+        """Two jobs, b the duplicate of a: (original key, duplicate key)."""
+        keys = next_key(), next_key()
+        for key, (fields, ia01, folder), dup in ((keys[0], a, False), (keys[1], b, True)):
+            ia02 = {"status": "ok"}
+            if dup:
+                ia02 = {"status": "duplicate", "match_type": "similar", "phash_distance": 0,
+                        "original_debug_key": keys[0]}
+            if folder:
+                ia02["folder_path"] = folder
+            await add_job(key, {"IA-01": ia01, "IA-02": ia02}, source_label="Eingang Test",
+                          status="duplicate" if dup else "done", **fields)
+        return keys
+
+    # Videos: the original only in Immich, from a job without stored values;
+    # the duplicate local, with what IA-01 stores of every video.
+    long_clip = make_video(f"{SANDBOX}/src/i_long_{TS}.mov", 6)
+    asset_id = await upload(long_clip)
+    for _ in range(45):
+        from immich_client import get_asset_info
+        if ((await get_asset_info(asset_id)) or {}).get("duration"):
+            break
+        await asyncio.sleep(2)
+    short_clip = make_video(f"{SANDBOX}/src/i_short_{TS}.mov", 3)
+    v_orig, v_dup = await pair(
+        (dict(filename=f"i_video_{TS}.MOV", original_path=f"{INBOX}/gone_i.MOV", target_path=f"immich:{asset_id}",
+              immich_asset_id=asset_id, use_immich=True), {"file_type": "MOV"}, None),
+        (dict(filename=f"i_video_{TS}.MOV", original_path=short_clip, target_path=short_clip),
+         {"file_type": "MOV", **(await _run_ffprobe(short_clip))}, "Ferien/Strand"))
+    tiles = await group_tiles(v_orig, v_dup)
+    rows = {k: tile_facts(t) for k, t in tiles.items()}
+    facts = {k: {name: text for name, text, _ in r} for k, r in rows.items()}
+    marks = {k: {name: cls for name, _, cls in r} for k, r in rows.items()}
+    check("I-01 Video in Immich ohne gespeicherte Angaben: Dauer von Immich",
+          facts[v_orig].get("video") == "6 s", str(facts[v_orig].get("video")))
+    check("I-02 lokales Video: Dauer und Bildrate", facts[v_dup].get("video") == "3 s · 30 fps",
+          str(facts[v_dup].get("video")))
+    check("I-03 die längere Datei ist hervorgehoben, die kürzere nicht",
+          "dp-top" in marks[v_orig].get("video", "") and "dp-top" not in marks[v_dup].get("video", ""),
+          f"{marks[v_orig].get('video')} / {marks[v_dup].get('video')}")
+    check("I-04 weitere Angaben: Codec, Bitrate, Ordner, Eingang, eingelesen",
+          facts[v_dup].get("codec") == "H.264" and "kbit/s" in facts[v_dup].get("bitrate", "")
+          and facts[v_dup].get("folder") == "Ferien/Strand" and facts[v_dup].get("source") == "Eingang Test"
+          and facts[v_dup].get("added", "").startswith(time.strftime("%Y-%m-%d")), str(facts[v_dup]))
+    check("I-05 gleiche Zeilen in gleicher Reihenfolge auf beiden Kacheln, Unbekanntes als —",
+          [n for n, *_ in rows[v_orig]] == [n for n, *_ in rows[v_dup]] and facts[v_orig].get("folder") == "—",
+          f"{[n for n, *_ in rows[v_orig]]} / {[n for n, *_ in rows[v_dup]]}")
+    check("I-06 weitere Angaben sind zugeklappt", all(re.search(r'class="dp-more"[^>]*aria-expanded="false"', t)
+                                                      and re.search(r'<dl class="dp-facts dp-details"[^>]* hidden', t)
+                                                      for t in tiles.values()))
+    # Side by side, each section starts at the same height in every tile: a
+    # common grid, whose rows the page counts per group (--dp-…).
+    grid = await group_grid(v_orig)
+    main = [t.split('class="dp-more"')[0].count('class="dp-fact"') for t in tiles.values()]
+    more = [t.split('class="dp-more"')[1].count('class="dp-fact"') for t in tiles.values()]
+    check("I-14 gemeinsames Raster: jede Kachel hat so viele Zeilen, wie die Gruppe angibt",
+          grid == {"facts": main[0], "details": more[0]} and len(set(main)) == len(set(more)) == 1,
+          f"{grid} / {main} {more}")
+
+    # Photos: lens, software and coordinates from the file; one value equal,
+    # one different; a name in the file is text, never markup.
+    def photo(name, software, lens=None):
+        path = make_jpeg(f"{SANDBOX}/lib/{name}_{TS}.jpg", (320, 240))
+        subprocess.run(["exiftool", "-q", "-overwrite_original", f"-Software={software}", "-GPSLatitude=46.948",
+                        "-GPSLatitudeRef=N", "-GPSLongitude=7.447", "-GPSLongitudeRef=E",
+                        *([f"-LensModel={lens}"] if lens else []), path], check=True, timeout=30)
+        return path
+    path_a, path_b = photo("i_photo_a", "<b>Kamera 1.0</b>", "Testobjektiv 50mm f/1.8"), photo("i_photo_b", "Export 2.0")
+    p_orig, p_dup = await pair((dict(original_path=path_a, target_path=path_a), {"file_type": "JPEG"}, None),
+                               (dict(original_path=path_b, target_path=path_b), {"file_type": "JPEG"}, None))
+    tiles = await group_tiles(p_orig, p_dup)
+    rows = {k: tile_facts(t) for k, t in tiles.items()}
+    facts = {k: {name: text for name, text, _ in r} for k, r in rows.items()}
+    marks = {k: {name: cls for name, _, cls in r} for k, r in rows.items()}
+    check("I-07 Fotos: keine Video-Zeilen", not {"video", "codec", "bitrate"} & set(facts[p_orig]), str(facts[p_orig]))
+    check("I-08 Objektiv, Software und Koordinaten aus der Datei",
+          facts[p_orig].get("lens") == "Testobjektiv 50mm f/1.8" and facts[p_dup].get("lens") == "—"
+          and facts[p_dup].get("software") == "Export 2.0" and facts[p_orig].get("coords") == "46.9480, 7.4470",
+          f"{facts[p_orig]} / {facts[p_dup]}")
+    check("I-09 abweichende Werte sind hervorgehoben, gleiche nicht",
+          "is-diff" in marks[p_orig].get("software", "") and "is-diff" in marks[p_dup].get("lens", "")
+          and "is-diff" not in marks[p_orig].get("coords", ""), f"{marks[p_orig]}")
+    check("I-10 Werte aus der Datei sind Text, kein Markup",
+          facts[p_orig].get("software") == "<b>Kamera 1.0</b>" and "<b>Kamera" not in tiles[p_orig],
+          str(facts[p_orig].get("software")))
+
+    from routers import duplicates as dup
+    info = dup._parse_exiftool_entry({"CreateDate": "0000:00:00 00:00:00"}, short_clip)
+    check("I-13 Video ohne Aufnahmedatum (Nullen im Container): kein Datum", info["exif_date"] == ""
+          and not info["exif_has_exif"], str(info["exif_date"]))
+    labels = [getattr(dup, "_duration_label", str)(v) for v in (4.52, 12.0, 65, 3725, None, 0)]
+    check("I-11 Schreibweise der Dauer", labels == ["4.5 s", "12 s", "1:05", "1:02:05", "", ""], str(labels))
+    seconds = [getattr(dup, "_immich_seconds", str)(v) for v in (4520, "0:00:04.520000", "00:01:05.000", None, "")]
+    check("I-12 Dauer von Immich 3 (Millisekunden) und 2.x (Text)", seconds == [4.52, 4.52, 65.0, None, None],
+          str(seconds))
+
+
+SECTIONS = {"I": test_tile_facts, "L": test_lightbox, "P": test_public_link, "M": test_retry_message, "C": test_cleanup,
             "V": test_video_previews, "T": test_kept_in_trash, "A": test_clean_button}
 
 

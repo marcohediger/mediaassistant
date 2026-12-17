@@ -1,5 +1,46 @@
 # Changelog
 
+## v3.11.4 — 2026-12-17
+
+### UI: Duplikat-Seite nennt die Dauer von Videos und weitere Angaben
+
+Zwei Videos gleichen Namens, gleicher Auflösung und gleichen Motivs
+(MA-2026-32464 / -93639, 2,8 und 6,2 MB): Ob eines gekürzt ist, liess sich auf
+der Seite nicht sehen. Jetzt steht bei Videos direkt auf jeder Kachel die
+**Dauer** mit der Bildrate („12.9 s · 30 fps“). Unterscheiden sich die Dauern
+um eine Sekunde oder mehr, ist die längere hervorgehoben.
+
+Unter **„Weitere Angaben“** (zugeklappt) stehen für alle Dateitypen, soweit
+bekannt: Codec, Bitrate, Objektiv, Software, Koordinaten, Ordner im Eingang,
+Eingang und wann die Datei eingelesen wurde. Ein Klick öffnet sie in allen
+Kacheln der Gruppe. Werte, die sich unterscheiden, sind fett, gleiche bleiben
+grau.
+
+Die Angaben kommen zuerst aus dem, was MediaAssistant beim Einlesen gemessen
+hat (an der Live-Kopie bei 99 % der 14'800 Videos vorhanden), sonst aus der
+Datei oder von Immich. Eine Datei wird dafür nicht zusätzlich gelesen.
+
+### UI: alle Abschnitte der Kacheln auf gleicher Höhe
+
+Hatte eine Datei mehr Tags, eine Beschreibung oder mehr Metadaten als die
+andere, verschoben sich die Zeilen darunter und lagen nicht mehr
+nebeneinander. Die Kacheln einer Gruppe teilen sich jetzt ein Raster: Jede
+Angabe, die Tags, die Beschreibung, der Pfad und die Knöpfe beginnen in allen
+Kacheln auf gleicher Höhe. Im Browser nachgemessen, auf- und zugeklappt, am
+Desktop und am Handy, mit zwei und mit fünf ungleichen Dateien.
+
+### Fix: Kopfzeile am Handy, Datum „0000-00-00“
+
+- Am Handy lief die Kopfzeile einer Gruppe mit mehreren Markierungen über den
+  Rand, „Alle löschen“ war abgeschnitten. Sie bricht jetzt um.
+- Ein Video ohne Aufnahmedatum zeigte „0000-00-00 00:00“, jetzt „—“.
+
+### Test
+
+`test_dup_page_errors.py` Teil I (14 Prüfungen) an der Seite, die der Browser
+bekommt, und E2E US-44: zwei echte Videos desselben Motivs mit verschiedener
+Länge durch die ganze Pipeline.
+
 ## v3.11.3 — 2026-12-13
 
 ### Fix: Wächter meldete falsche Hänger, solange die Datenbank wartet
