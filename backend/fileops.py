@@ -47,9 +47,11 @@ import os
 import re
 import shutil
 import stat
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from sqlalchemy import func, or_, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
@@ -1552,6 +1554,11 @@ _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 _ASSET_STATE_ORDER = ("present", "locked", "trashed", "missing", "deleted", "moved")
 _TAG_WRITE_DELAY_S = 0.1  # Immich drops a tag write that follows another on the same asset too closely (IA-08)
 _VERIFY_RETRY_S = (1, 3)  # the check right after an upload is retried on transient errors
+# An upload Immich has not answered in time: how long to wait for the asset,
+# plus the time a slow disk needs for a file of that size.
+LATE_UPLOAD_WAIT_S = 600
+LATE_UPLOAD_BYTES_PER_S = 2 * 1024 * 1024
+LATE_UPLOAD_POLL_S = 10
 
 
 def _ic():
@@ -1866,9 +1873,11 @@ async def upload(job, src, *, actor: str, albums=None, sidecar: str | None = Non
     and size. Immich's answer is taken as follows:
 
     - ``created``: the job owns the new asset.
+    - no answer in time: the asset is awaited by its checksum (_late_upload).
     - ``duplicate`` of a present asset: Immich already had the content. If
       the register (or the old job fields) names another owner, the job only
-      gets a reference and ``owned`` is False (R-08).
+      gets a reference and ``owned`` is False (R-08). An asset an earlier
+      upload of this job left there, whose answer came too late, is its own.
     - ``duplicate`` of an asset in Immich's trash: no success (R-22) — the
       only copy would go with the trash. With ``restore_trashed`` it is
       restored first (``immich_status`` 'restored'), otherwise FileOpFailed
@@ -1886,6 +1895,49 @@ async def upload(job, src, *, actor: str, albums=None, sidecar: str | None = Non
                              restore_trashed=restore_trashed, run_id=run_id)
 
 
+async def _late_upload(jref: _JobRef, op_id: int, name: str, checksum: str, size: int, since: datetime,
+                       key: str | None, timeout: httpx.ReadTimeout) -> dict:
+    """The answer to an upload Immich did not give in time, found by the checksum.
+
+    Immich writes the file to its disk completely before it answers: minutes
+    for a video of several GB on a busy NAS. It finishes that also when the
+    client has given up, so the upload is not lost — taking it for failed
+    left an asset nobody knew, and every retry sent the file again into the
+    same timeout (live 2026-12-17, MA-2026-95430, 4.7 GB). Raises when the
+    asset has not turned up after the longest wait.
+    """
+    ic = _ic()
+    limit = LATE_UPLOAD_WAIT_S and LATE_UPLOAD_WAIT_S + size / LATE_UPLOAD_BYTES_PER_S
+    await log_info(LOG_SOURCE, f"{jref.debug_key} Immich speichert die Datei noch: {name}",
+                   f"#{op_id} vollständig übertragen, aber nach {ic.UPLOAD_ANSWER_SEC} s noch keine Antwort; "
+                   f"warte bis zu {round(limit / 60)} min, bis das Bild dort angelegt ist")
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        await asyncio.sleep(LATE_UPLOAD_POLL_S)
+        try:
+            hit = await ic.find_asset_by_checksum(checksum, api_key=key)
+            if hit is None:
+                continue
+            info, _why = await ic.fetch_asset_info(hit["id"], api_key=key)
+        except Exception as exc:  # Immich is busy: ask again
+            logger.info("late upload %s: %s", name, exc)
+            continue
+        return {"id": hit["id"], "status": "created" if _created_since(info, since) else "duplicate"}
+    raise httpx.ReadTimeout(
+        f"Immich hat den Upload nicht beantwortet und das Bild nach weiteren {round(limit / 60)} min nicht "
+        "angelegt — kommt es später noch an, erkennt der nächste Versuch es an der Prüfsumme") from timeout
+
+
+async def _from_failed_upload(session, jref: _JobRef, op_id: int, checksum: str, info: dict | None) -> bool:
+    """Whether the asset Immich already had comes from an earlier upload of
+    this job that counted as failed because the answer came too late."""
+    entries = (await session.execute(select(FileOp).where(
+        FileOp.job_id == jref.id, FileOp.op == "upload", FileOp.state == "failed",
+        FileOp.id < op_id).order_by(FileOp.id))).scalars().all()
+    first = next((e for e in entries if (e.detail or {}).get("checksum") == checksum), None)
+    return first is not None and _created_since(info, first.created_at)
+
+
 async def _upload_row(jref: _JobRef, row: FileCopy, key: str | None, *, actor: str, albums,
                       sidecar: str | None, restore_trashed: bool, run_id: int | None,
                       parent_op: int | None = None) -> OpResult:
@@ -1896,6 +1948,7 @@ async def _upload_row(jref: _JobRef, row: FileCopy, key: str | None, *, actor: s
     detail = {"albums": albums, "sidecar": sidecar, "immich_user_id": jref.immich_user_id}
     if parent_op:
         detail["parent_op"] = parent_op
+    begun = datetime.now()
     op_id, _ = await _begin(jref, op="upload", actor=actor, src_kind=row.kind, src=row.location,
                             dst_kind="immich", copy_id=row.id, sha256_before=row.sha256,
                             size=row.size, run_id=run_id, detail=detail)
@@ -1915,7 +1968,10 @@ async def _upload_row(jref: _JobRef, row: FileCopy, key: str | None, *, actor: s
                 f"{row.sha256[:16]}…) — fremde Datei am Ort?")
         # Recorded before the request: after a crash the asset is found by it.
         await _note(op_id, sha256_before=sha, size=size, detail={"checksum": checksum})
-        resp = await ic.upload_asset(row.location, None, sidecar_path=sidecar, api_key=key)
+        try:
+            resp = await ic.upload_asset(row.location, None, sidecar_path=sidecar, api_key=key, checksum=checksum)
+        except httpx.ReadTimeout as exc:
+            resp = await _late_upload(jref, op_id, name, checksum, size, begun, key, exc)
     except Exception as exc:
         err = await failed(_describe(exc))
         if isinstance(exc, (_ContentMismatch, FileNotFoundError)):
@@ -2015,8 +2071,9 @@ async def _upload_row(jref: _JobRef, row: FileCopy, key: str | None, *, actor: s
         adopt_notes = list(notes)
         try:
             async with async_session() as session:
+                ours = status == "created" or await _from_failed_upload(session, jref, op_id, checksum, info)
                 copy_row, owned = await _adopt_asset(session, jref, asset_id, sha, size, checksum,
-                                                     created=status == "created", notes=adopt_notes)
+                                                     created=ours, notes=adopt_notes)
                 entry = await session.get(FileOp, op_id)
                 new_detail = dict(entry.detail or {}, status=status, owned=owned, albums_added=albums_added)
                 if albums_created:

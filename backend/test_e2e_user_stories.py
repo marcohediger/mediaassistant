@@ -40,6 +40,7 @@ Stories:
   US-42: Zwei Spender teilen eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job liegen
   US-43: Alte Ablage: Original eines Bilds in Immich erkannt und gelöscht, die anderen bleiben
   US-44: Duplikat-Seite nennt Dauer, Bildrate und weitere Angaben zweier ähnlicher Videos
+  US-45: Immich antwortet beim Upload zu spät (grosses Video) -> Job fertig, Retry schickt nichts doppelt
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -3672,6 +3673,116 @@ async def test_us44_tile_facts():
             await config_manager.set("video.thumbnail_enabled", frames_before)
 
 
+async def test_us45_late_upload_answer():
+    """US-45: Immich answers an upload only after the file is on its disk —
+    for a video of 4.7 GB on a busy NAS later than MediaAssistant waited
+    (live 2026-12-17, MA-2026-95430, a kept duplicate replacing the asset).
+    The job ended in error although Immich had created the asset, and every
+    retry sent the whole file again and failed the same way."""
+    print("\n-- US-45: Immich antwortet beim Upload zu spaet --")
+    from datetime import datetime
+    import fileops
+    import immich_client as ic
+    from config import config_manager
+    from PIL import Image
+    from pipeline import reset_job_for_retry, run_pipeline
+    from test_support.invariants import check_no_file_lost
+    from test_support.late_immich import LateImmich
+    started = datetime.now()
+    upstream = await config_manager.get("immich.url")
+    saved = {n: getattr(fileops, n, None) for n in ("LATE_UPLOAD_WAIT_S", "LATE_UPLOAD_POLL_S")}
+    answer_sec = ic.UPLOAD_ANSWER_SEC
+
+    def brief(ia08):
+        return str({k: v for k, v in ia08.items() if k != "traceback"})
+    async with RerunStage():
+        set_id = await e2e_set("us45", target_mode="immich", write_mode="sidecar")
+        os.makedirs(f"{INBOX}/us45/Film", exist_ok=True)
+        path_a = f"{INBOX}/us45/__e2e_us45a_{TS}.jpg"
+        path_b = f"{INBOX}/us45/Film/__e2e_us45b_{TS}.jpg"
+        path_c = f"{INBOX}/us45/__e2e_us45c_{TS}.jpg"
+        CLEANUP_FILES.extend([path_a, path_b, path_c])
+        make_unique_jpg(path_a)
+        with Image.open(path_a) as img:
+            img.save(path_b, "JPEG", quality=97)
+        make_unique_jpg(path_c)
+        ai = replaced_step("IA-05", ai_stand_in())
+        try:
+            ic.UPLOAD_ANSWER_SEC = 1
+            fileops.LATE_UPLOAD_POLL_S = 0.5
+            with ai:
+                # A: the live case. A kept duplicate replaces the asset in Immich,
+                # and the attempt gives up (the code before 3.11.6, or Immich
+                # slower than the longest wait). Immich has the file all the same.
+                first = await get_job(await create_and_run_job(os.path.basename(path_a), path_a, set_id=set_id))
+                old_asset = first.immich_asset_id
+                CLEANUP_ASSETS.append(old_asset)
+                dup = await get_job(await create_and_run_job(os.path.basename(path_b), path_b, set_id=set_id))
+                check("US45-01 Vorbereitung: Original in Immich, das bessere Bild ist sein Duplikat",
+                      first.status in ("done", "review") and old_asset and dup.status == "duplicate",
+                      f"{first.status} {dup.status}")
+                await ma_form("/api/duplicates/keep", {"keep_key": dup.debug_key, "group_key": first.debug_key})
+                fileops.LATE_UPLOAD_WAIT_S = 0
+                async with LateImmich(upstream, delay=4) as late, ConfigStage(immich__url=late.url):
+                    await run_pipeline(dup.id)
+                    job = await get_job(dup.id)
+                    failed_path = job.original_path or ""
+                    CLEANUP_FILES.append(failed_path)
+                    with open(failed_path, "rb") as f:
+                        arrived = await ic.find_asset_by_checksum(immich_checksum(f.read()))
+                    if arrived:
+                        CLEANUP_ASSETS.append(arrived["id"])
+                    check("US45-02 aufgegeben: Job auf Fehler, seine Datei da, das alte Bild bleibt, das neue ist trotzdem in Immich",
+                          job.status == "error" and "/error/" in failed_path and arrived and arrived["id"] != old_asset
+                          and await ic.get_asset_state(old_asset) == ic.ASSET_PRESENT, f"{job.status} {failed_path} {arrived}")
+                    check("US45-03 die Meldung sagt, was los ist",
+                          "Immich hat den Upload nicht beantwortet" in (job.error_message or ""), (job.error_message or "")[:200])
+                    ok = await reset_job_for_retry(dup.id)
+                    await run_pipeline(dup.id)
+                job = await get_job(dup.id)
+                ia08 = (job.step_result or {}).get("IA-08") or {}
+                check("US45-04 Retry: Immich erkennt den Inhalt an der Prüfsumme und antwortet sofort, kein Fehler mehr",
+                      ok and job.status in ("done", "review") and ia08.get("status") != "error",
+                      f"{job.status} {(job.error_message or '')[:200]}")
+                check("US45-05 es ist das Bild des ersten Versuchs, es gehört dem Job, das alte liegt im Papierkorb von Immich",
+                      arrived and job.immich_asset_id == arrived["id"] and ia08.get("immich_owned") is True
+                      and await ic.get_asset_state(old_asset) == ic.ASSET_TRASHED, brief(ia08))
+                check("US45-06 nichts mehr in error/", not os.path.exists(failed_path), failed_path)
+                res = await check_no_file_lost([job.id])
+                check("US45-07 Invariante: keine Datei verloren", res.ok, res.summary())
+
+                # B: MediaAssistant waits until Immich has the file.
+                fileops.LATE_UPLOAD_WAIT_S = 60
+                async with LateImmich(upstream, delay=4) as late, ConfigStage(immich__url=late.url):
+                    job = await get_job(await create_and_run_job(os.path.basename(path_c), path_c, set_id=set_id))
+                if job.immich_asset_id:
+                    CLEANUP_ASSETS.append(job.immich_asset_id)
+                ia08 = (job.step_result or {}).get("IA-08") or {}
+                check("US45-08 Antwort zu spät: MediaAssistant wartet, der Job ist fertig",
+                      job.status in ("done", "review") and not job.error_message
+                      and (job.target_path or "").startswith("immich:"),
+                      f"{job.status} {job.target_path} {(job.error_message or '')[:200]}")
+                check("US45-09 neu angelegt, gehört dem Job, genau einmal übertragen",
+                      ia08.get("immich_status") == "created" and ia08.get("immich_owned") is True
+                      and len(late.uploads) == 1, f"{late.uploads} {brief(ia08)}")
+                check("US45-10 das Systemlog sagt, worauf gewartet wird",
+                      any("Immich speichert die Datei noch" in m for m in await _log_messages(job.debug_key, started)))
+                res = await check_no_file_lost([job.id])
+                check("US45-11 Invariante: keine Datei verloren", res.ok, res.summary())
+        finally:
+            ic.UPLOAD_ANSWER_SEC = answer_sec
+            for name, value in saved.items():
+                if value is not None:
+                    setattr(fileops, name, value)
+
+
+def immich_checksum(content: bytes) -> str:
+    """The checksum Immich keeps of this content (SHA-1, base64)."""
+    import base64
+    import hashlib
+    return base64.b64encode(hashlib.sha1(content).digest()).decode()
+
+
 async def _last_log_id():
     from database import async_session
     from models import SystemLog
@@ -4216,6 +4327,7 @@ async def main():
         test_us42_shared_donor_file,
         test_us43_old_archive,
         test_us44_tile_facts,
+        test_us45_late_upload_answer,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

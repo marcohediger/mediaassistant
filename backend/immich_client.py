@@ -89,6 +89,9 @@ async def get_user_api_key(user_id: int) -> str | None:
 MA_DEVICE_ID = "MediaAssistant"  # Immich 2.x: deviceId of MediaAssistant's uploads
 MA_METADATA_KEY = "mediaassistant"  # Immich 3.x: asset metadata key that marks them (R-24)
 
+# How long upload_asset() waits for Immich's answer once the file is sent.
+UPLOAD_ANSWER_SEC = 120
+
 
 def _upload_marker() -> dict:
     from version import VERSION
@@ -96,7 +99,8 @@ def _upload_marker() -> dict:
 
 
 async def upload_asset(file_path: str, album_names: list[str] | None = None, *,
-                       sidecar_path: str | None = None, api_key: str | None = None) -> dict:
+                       sidecar_path: str | None = None, api_key: str | None = None,
+                       checksum: str | None = None) -> dict:
     """Upload a file to Immich and optionally add it to albums (created from folder tags).
 
     If sidecar_path is provided and the file exists, it is uploaded alongside the
@@ -107,6 +111,14 @@ async def upload_asset(file_path: str, album_names: list[str] | None = None, *,
     3.x drops). The Immich input skips assets that carry either, so an upload
     of MediaAssistant never comes back as a new job (R-24). An Immich that
     rejects the metadata key gets the upload without it.
+
+    With ``checksum`` (Immich's SHA-1, base64) Immich recognises content it
+    already has before it reads the file, and answers 'duplicate' without
+    writing it to disk once more.
+
+    Immich answers only after the file is on its disk. When that takes longer
+    than UPLOAD_ANSWER_SEC this raises httpx.ReadTimeout — the file was sent
+    completely then, and Immich still creates the asset (measured on 3.4.3).
     """
     url, api_key = await _resolve_api_key(api_key)
     if not url or not api_key:
@@ -116,10 +128,12 @@ async def upload_asset(file_path: str, album_names: list[str] | None = None, *,
     stat = os.stat(file_path)
 
     headers = {"x-api-key": api_key}
+    if checksum:
+        headers["x-immich-checksum"] = checksum
 
     # Stream file directly from disk — avoids loading entire file into RAM
     # Retry up to 3 times on 5xx errors with backoff (Immich restarts take time)
-    timeout = httpx.Timeout(connect=10, read=120, write=300, pool=10)
+    timeout = httpx.Timeout(connect=10, read=UPLOAD_ANSWER_SEC, write=300, pool=10)
     max_retries = 3
     backoff_delays = [30, 60, 120]
     resp = None

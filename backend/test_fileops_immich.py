@@ -31,6 +31,7 @@ import fileops
 import immich_client as ic
 from database import async_session
 from models import FILE_OPS_GUARDS, AssetRef, FileCopy, FileOp, Job, ProcessingSet, SystemLog
+from test_support.late_immich import LateImmich
 from test_support.seed import seed_results
 
 PASS = 0
@@ -360,6 +361,55 @@ async def test_replace():
            and f"{PREFIX}-gleich" in await tag_values(res2.asset_id))
 
 
+async def test_late_answer():
+    print("\n── Immich antwortet beim Upload zu spät (grosses Video, Live MA-2026-95430) ──")
+    upstream, _key = await ic._resolve_api_key()
+    real = (ic._resolve_api_key, ic.UPLOAD_ANSWER_SEC, fileops.LATE_UPLOAD_WAIT_S, fileops.LATE_UPLOAD_POLL_S)
+
+    def through(late):
+        async def resolve(api_key=None):
+            return late.url, (await real[0](api_key))[1]
+        ic._resolve_api_key = resolve
+
+    job_l, job_m = await new_job("late"), await new_job("lost")
+    p1, p2, p3 = make_jpeg("late1.jpg"), make_jpeg("late2.jpg"), make_jpeg("late3.jpg")
+    try:
+        ic.UPLOAD_ANSWER_SEC, fileops.LATE_UPLOAD_WAIT_S, fileops.LATE_UPLOAD_POLL_S = 1, 30, 0.5
+        async with LateImmich(upstream, delay=4) as late:
+            through(late)
+            res = remember(await fileops.upload(job_l, p1, actor="test"))
+            report("Antwort zu spät: das Asset wird an der Prüfsumme gefunden, neu angelegt, gehört dem Job",
+                   res.immich_status == "created" and res.owned and len(late.uploads) == 1, str(late.uploads))
+            op = await get(FileOp, res.op_id)
+            report("Protokoll: Upload done", op.state == "done" and op.dst == res.asset_id, f"{op.state} {op.error}")
+        ic._resolve_api_key = real[0]
+
+        # Content somebody else brought into Immich before: never taken over.
+        foreign = (await ic.upload_asset(p2))["id"]
+        ASSETS.add(foreign)
+        async with LateImmich(upstream, delay=4) as late:
+            through(late)
+            res = await fileops.upload(job_l, p2, actor="test")
+            report("Fremdes Bild mit gleichem Inhalt: sofortige Antwort, nur ein Verweis",
+                   res.asset_id == foreign and res.immich_status == "duplicate" and not res.owned
+                   and bool(late.uploads[0]["checksum"]), f"{res.immich_status} owned={res.owned}")
+
+        # The file never reaches Immich: a failure, after the wait, and nothing is lost.
+        fileops.LATE_UPLOAD_WAIT_S = 2
+        async with LateImmich(upstream, delay=3, lose=True) as late:
+            through(late)
+            exc = await expect(fileops.FileOpFailed, fileops.upload(job_m, p3, actor="test"))
+            op = await get(FileOp, exc.op_id) if exc else None
+            report("Nie angekommen: Fehler mit verständlicher Meldung, Quelle bleibt",
+                   exc is not None and "Immich hat den Upload nicht beantwortet" in str(exc) and op.state == "failed"
+                   and os.path.exists(p3), str(exc))
+        ic._resolve_api_key = real[0]
+        res = remember(await fileops.upload(job_m, p3, actor="test"))
+        report("Nächster Versuch lädt sie hoch", res.immich_status == "created" and res.owned)
+    finally:
+        ic._resolve_api_key, ic.UPLOAD_ANSWER_SEC, fileops.LATE_UPLOAD_WAIT_S, fileops.LATE_UPLOAD_POLL_S = real
+
+
 async def test_crashes():
     print("\n── Absturz zwischen Upload und Register + Abgleich ──")
     job_u = await new_job("u")
@@ -664,6 +714,7 @@ async def main():
         await test_trashed_duplicate(job_a, p_a, x)
         await test_restore(job_e, y, trashed_y)
         await test_replace()
+        await test_late_answer()
         await test_crashes()
         await test_locked_and_purged()
         await test_purge_real(job_e, y)

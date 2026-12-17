@@ -28,7 +28,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 
 | Skript | Was | Teile / Argumente |
 |---|---|---|
-| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-44 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
+| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-45 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
 | `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen; ExifTool ohne CVE-2026-151084 (auch am gebauten Image) | — |
 | `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
@@ -38,7 +38,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | `test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `[quelle]` |
 | `test_sets_e2e.py` | Verarbeitungs-Sets: Scan, zwei Sets (S-US11), Immich nur einreihen (S-US12), Neustart während Immich-Job (S-US13) | — |
 | `test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz und vor dem nächsten Lauf | — |
-| `test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich | — |
+| `test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, späte Antwort, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich | — |
 | `test_immich_trash.py` | Papierkorb von Immich 3.x: statt löschen, wiederherstellen, Zustand, Upload einer Datei im Papierkorb | — |
 | `test_no_direct_file_ops.py` | Wächter: keine destruktive Dateioperation ausserhalb von `fileops.py` | — |
 | `test_no_direct_step_result.py` | Wächter: `jobs.step_result` schreibt nur `runs.py` | — |
@@ -1304,3 +1304,4 @@ Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 | US-42 | Spender teilen eine Datei | zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job; Reparatur beim Start |
 | US-43 | Alte Ablage | Original eines Bilds in Immich (Sidecar-Modus, unverändert hochgeladen) erkannt und gelöscht; die anderen bleiben (direkter Modus: andere Prüfsumme) |
 | US-44 | Angaben auf der Duplikat-Seite | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate, Ordner |
+| US-45 | Immich antwortet beim Upload zu spät | Ersetzen gibt auf → Fehler, Bild trotzdem in Immich → Retry erkennt es an der Prüfsumme, gehört dem Job, altes Bild im Papierkorb; neues Bild: MediaAssistant wartet, einmal übertragen |

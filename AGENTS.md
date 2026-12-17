@@ -98,7 +98,7 @@ MediaAssistant/
 │   ├── test_duplicate_fix.py   # Race-Conditions + Duplikat-Tests
 │   ├── test_retry_file_lifecycle.py  # Retry-File-Lifecycle (echtes Immich)
 │   ├── test_testplan_final.py  # Testplan-Smoketest (UI-Erreichbarkeit)
-│   └── test_support/           # invariants.py: check_no_file_lost, FileGuard, delete_test_jobs
+│   └── test_support/           # invariants.py: check_no_file_lost, FileGuard, delete_test_jobs; late_immich.py: Immich, das auf Uploads zu spät antwortet
 ├── data/                       # Mounts ./data → /app/data im Container
 │   ├── mediaassistant.db       # Dev-DB (SQLite)
 │   └── reprocess/              # Internes Arbeitsverzeichnis für Retry
@@ -316,7 +316,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_startup_imports.py` | Startpfad importierbar, ExifTool ohne CVE-2026-151084 (Release-Vorstufe, auch am gebauten Image) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
 | `backend/test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `docker exec mediaassistant-dev python /app/test_sets_migration.py [quelle]` |
 | `backend/test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz | `docker exec mediaassistant-dev python /app/test_fileops.py` |
-| `backend/test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich, Start-Verdrahtung | `docker exec mediaassistant-dev python /app/test_fileops_immich.py` |
+| `backend/test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, Antwort zu spät, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich, Start-Verdrahtung | `docker exec mediaassistant-dev python /app/test_fileops_immich.py` |
 | `backend/test_immich_trash.py` | Immich-3.x-Papierkorb: in den Papierkorb statt löschen, wiederherstellen, Zustand erkennen, Upload einer Datei im Papierkorb | `docker exec mediaassistant-dev python /app/test_immich_trash.py` |
 | `backend/test_history_view.py` | `job_view.module_blocks`, Verlauf, Exemplare, `/api/history/*`, Wiederherstellen, Bestandsprüfung, Zurück-Link | `docker exec mediaassistant-dev python /app/test_history_view.py` |
 | `backend/test_folder_structure.py` | Ordnerstruktur als Tags und Alben (`folder_path.py`, Optionen pro Set, `docs/IMMICH_ORDNERSTRUKTUR.md`) | `docker exec mediaassistant-dev python /app/test_folder_structure.py` |
@@ -449,6 +449,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-42: Spender teilen eine Datei** | Drei gleiche Dateien gleichen Namens aus drei Ordnern → zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → „Behalten“ bzw. „Alle löschen“: beide Spender gelöscht, die Datei im Papierkorb des Sets, kein Rest ohne Job; Reste des alten Codes → Reparatur beim Start: Original abgelegt → Papierkorb, sonst Spender wieder Fehler, Retry verarbeitet neu |
 | **US-43: Alte Ablage** | Zwei Bilder durch die Pipeline nach Immich (Sidecar- und direkter Modus), ihre Originale und ein nie eingelesenes in `/archive` → Prüfen: nur das Original aus dem Sidecar-Modus ist in Immich → Löschen: es ist weg, die anderen bleiben, das Bild in Immich unverändert |
 | **US-44: Angaben auf der Duplikat-Seite** | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → das zweite ist ähnliches Duplikat → die Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate und Ordner |
+| **US-45: Antwort von Immich zu spät** | Behaltenes Duplikat ersetzt ein Bild, Immich antwortet erst nach dem Schreiben, MediaAssistant gibt auf → Job auf Fehler, das Bild liegt trotzdem in Immich → Retry: an der Prüfsumme erkannt, gehört dem Job, das alte im Papierkorb; neues Bild: MediaAssistant wartet, Job fertig, einmal übertragen |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -779,6 +780,16 @@ Und beim Blättern **beide** Felder bedienen: `nextCursor` (aktuell) und
 Wer nur eines auswertet, bricht nach der ersten Seite ab und meldet
 trotzdem Erfolg.
 
+### Ein Upload ohne Antwort ist nicht gescheitert
+
+Immich antwortet erst, wenn die Datei ganz auf seiner Platte liegt (`fsync`).
+Bei mehreren GB auf einer ausgelasteten NAS dauert das Minuten. Gibt der Client
+vorher auf (`ReadTimeout`), legt Immich das Asset trotzdem an. `fileops` sucht
+es deshalb an der Prüfsumme (`_late_upload`), statt einen Fehler zu melden.
+Mit dem Header `x-immich-checksum` antwortet Immich auf bekannten Inhalt sofort
+mit `duplicate`, ohne die Datei zu schreiben. Für Tests:
+`test_support/late_immich.py`.
+
 ### Ein gelöschtes Tag ist 400, nicht 404
 
 Immich 3 beantwortet `DELETE /api/tags/<id>` für ein Tag, das es nicht mehr
@@ -920,6 +931,7 @@ Mantra:
 | `MA-2026-72262` … `-72292` | Grosse Kopie in den Eingang auf denselben Platten: Schreibzugriffe der Datenbank warteten über 10 min, 23 Jobs endeten als Fehler („database is locked“, „locking protocol“) | v3.8.4 |
 | `MA-2026-72281` (CIMG7177.JPG) und 9 weitere | Datei eines Fehler-Jobs neu eingelesen; IA-02 prüfte beim Original nur „liegt an seinem Pfad eine Datei“ — die des neuen Jobs. Neuer Job wurde Duplikat seiner eigenen Datei, Retry des alten Jobs fand nichts | v3.8.5 |
 | `MA-2026-93489` (WP_20150129_002.jpg) | Datenbank blockiert mitten im Ersetzen in Immich: Job geparkt, aber die Operation blieb im Protokoll offen — jeder weitere Lauf und Retry scheiterte an „bereits eine Operation offen“, bis die App neu startete | v3.11.2 |
+| `MA-2026-95430` (Video, 4,7 GB) | Immich antwortet erst, wenn die Datei auf der Platte liegt; MediaAssistant gab nach 120 s auf, Immich legte sie trotzdem an, jeder Retry lief in dieselbe Grenze | v3.11.6 |
 | `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.

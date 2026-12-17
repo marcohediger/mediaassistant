@@ -149,7 +149,7 @@ Ordner-Tags und -Alben eines Jobs: `folder_path.folder_options` /
 
 | Funktion | Signatur | Beschreibung |
 |---|---|---|
-| `upload_asset` | `async (file_path, album_names=None, *, sidecar_path=None, api_key=None) -> dict` | Upload + Album-Zuordnung + Sidecar, mit Metadatum `mediaassistant`. **Nur fileops** (`fileops.upload`). |
+| `upload_asset` | `async (file_path, album_names=None, *, sidecar_path=None, api_key=None, checksum=None) -> dict` | Upload + Album-Zuordnung + Sidecar, mit Metadatum `mediaassistant`. `checksum`: bekannter Inhalt wird sofort als `duplicate` beantwortet. `httpx.ReadTimeout` heisst „übertragen, Antwort steht aus“. **Nur fileops** (`fileops.upload`). |
 | `download_asset` | `async (asset_id, target_path, *, api_key=None) -> str` | Original auf Disk (Streaming, 1 MB Chunks). **Nur fileops** (`fileops.download`). |
 | `get_asset_original` | `async (asset_id, *, api_key=None) -> tuple[bytes, str] \| None` | Original als Bytes + MIME (für HTTP-Proxy). |
 | `get_asset_thumbnail` | `async (asset_id, size="thumbnail", *, api_key=None) -> bytes \| None` | Thumbnail-Bytes (`thumbnail` oder `preview`). |

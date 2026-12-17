@@ -31,6 +31,18 @@ Mit `immich/update.sh`, 41 Sekunden, drei Migrationen, neuer Valkey-Digest, Post
 
 **Ausblick:** Immich 4 macht `PATCH` zum Standard für `/assets/{id}`, `/assets`, `/tags/{id}` und `/users/me`; `PUT` geht dort noch und fällt laut Immichs API-Beschreibung erst in **5** weg. MA nimmt seit 3.11.5 `PATCH` und nur bei 404/405 `PUT` (`immich_client._change`); gemessen auf 3.4.3 für Beschreibung, Bewertung und Archivieren.
 
+## Upload: Antwort erst nach dem Schreiben (gemessen 2026-12-17, 3.4.3)
+
+Immich öffnet die Zieldatei mit `flush: true`: Es schreibt sie vollständig auf die Platte, legt erst dann das Asset an und antwortet.
+
+| Versuch (700 MB) | Ergebnis |
+|---|---|
+| Client gibt auf, sobald alles übertragen ist (`ReadTimeout`) | Asset wird trotzdem angelegt, Prüfsumme und Inhalt stimmen |
+| Gleiche Datei nochmals, mit `x-immich-checksum` | `200 duplicate` nach 1,0 s, nichts geschrieben |
+| Gleiche Datei nochmals, ohne den Header | `200 duplicate` nach 3,0 s, erst nach vollständigem Schreiben |
+
+Folge (3.11.6): `fileops` wartet nach einem `ReadTimeout` auf das Asset mit dieser Prüfsumme, und jeder Upload schickt den Header mit.
+
 ## Upgrade 3.1.0 → 3.3.5 (2026-10-24)
 
 Produktion lief bereits 3.3.5. Nötig waren nur `IMMICH_VERSION=v3.3.5` und der neue Valkey-Digest samt strengerem Gesundheitscheck (`redis-cli ping | grep -q PONG`) aus der offiziellen `docker-compose.yml` des Releases; Postgres-Image unverändert. Vorher `pg_dumpall` gesichert. Assets, Tags und Alben vorher/nachher identisch (437 / 374 / 93), `test_immich_trash.py` 19/19 — die Messungen dieses Dokuments gelten auch für 3.3.5. Achtung: die GitHub-Registry antwortete zeitweise mit `toomanyrequests`/`unauthorized`; einfach später erneut ziehen.

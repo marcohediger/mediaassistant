@@ -1,5 +1,48 @@
 # Changelog
 
+## v3.11.6 — 2026-12-17
+
+### Fix: Grosse Videos scheiterten beim Upload nach Immich, auch bei jedem Retry
+
+MA-2026-95430, ein Video von 4,7 GB, endete zweimal mit „Error at IA-08:
+ReadTimeout“. Immich schreibt eine hochgeladene Datei zuerst vollständig auf
+die Platte und antwortet erst dann. Auf einer ausgelasteten NAS dauert das bei
+dieser Grösse mehrere Minuten; MediaAssistant wartete 120 Sekunden.
+
+Nachgemessen auf Dev: Gibt der Client auf, legt Immich das Bild trotzdem
+vollständig an. MediaAssistant wusste davon nichts, meldete einen Fehler und
+schickte bei jedem Retry wieder die ganze Datei, in dieselbe Grenze. In Immich
+lagen dann das alte und das neue Video nebeneinander. Das Protokoll von Live
+bestätigt es: Der dritte Versuch bekam seine Antwort knapp rechtzeitig, und sie
+lautete „Inhalt war schon in Immich“.
+
+Jetzt:
+
+- **Warten statt aufgeben.** Kommt nach der Übertragung keine Antwort, sucht
+  MediaAssistant das Bild an seiner Prüfsumme in Immich, bis es da ist:
+  höchstens 10 Minuten, dazu die Zeit für die Grösse der Datei (4,7 GB: rund 48
+  Minuten). Im Systemlog steht „Immich speichert die Datei noch“.
+- **Nichts doppelt schreiben.** Jeder Upload nennt Immich vorab die Prüfsumme
+  (`x-immich-checksum`). Kennt Immich den Inhalt schon, antwortet es sofort und
+  schreibt die Datei nicht noch einmal.
+- **Der Retry holt den früheren Versuch ein.** Ein Bild, das ein
+  aufgegebener Upload desselben Jobs hinterlassen hat, gehört wieder dem Job.
+  Beim Ersetzen kommt danach wie vorgesehen das alte in den Papierkorb von
+  Immich. Ein Bild, das jemand anderes hochgeladen hat, wird weiterhin nur
+  mitbenutzt.
+- **Verständliche Meldung**, falls das Bild auch dann nicht ankommt.
+
+Bei viel Betrieb auf der NAS traf dasselbe auch gewöhnliche Fotos (fünf im
+Dezember).
+
+### Test
+
+US-45 stellt den Ablauf nach: ein behaltenes Duplikat ersetzt ein Bild, Immich
+antwortet zu spät, danach Retry (vorher rot). Fünf Prüfungen mehr in
+`test_fileops_immich.py`, darunter eine Datei, die nie ankommt, und ein fremdes
+Bild mit gleichem Inhalt. `test_support/late_immich.py` gibt alles an das echte
+Immich weiter und hält nur die Antwort auf Uploads zurück.
+
 ## v3.11.5 — 2026-12-17
 
 ### Sicherheit: ExifTool 13.68 (CVE-2026-151084)
