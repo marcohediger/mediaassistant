@@ -1,5 +1,6 @@
 """Health watcher: auto-resumes the pipeline after an auto-pause once the
 missing service (AI backend, geocoding, Immich — services.py) is usable again.
+Also notes in the system log when Immich answers with another version.
 
 Started as a background task from main.py lifespan. Runs in a loop with
 a configurable interval (default 30s) and only acts when
@@ -11,6 +12,7 @@ its module cards — so what the user sees also drives auto-resume.
 """
 import asyncio
 import logging
+import time
 from config import config_manager
 from system_logger import log_info, log_warning
 
@@ -19,6 +21,8 @@ logger = logging.getLogger("mediaassistant.health_watcher")
 # Default polling interval. Can be overridden via config key
 # `health.check_interval` (seconds, integer).
 DEFAULT_INTERVAL_SEC = 30
+# How often Immich is asked for its version.
+VERSION_INTERVAL_SEC = 600
 
 
 async def _check_service(reason: str) -> tuple[bool, str]:
@@ -39,6 +43,30 @@ async def _resume_pipeline(reason: str, detail: str):
     logger.info("Pipeline auto-resumed: %s — %s", reason, detail)
 
 
+async def note_immich_version() -> None:
+    """Log the version of Immich when it changed, so the log shows whether a
+    problem began with an update of Immich."""
+    from immich_client import TESTED_MAJOR, server_version
+    from version import VERSION
+    if not await config_manager.is_module_enabled("immich"):
+        return
+    version = await server_version()
+    if version is None:
+        return
+    known = await config_manager.get("immich.version", "") or ""
+    if str(version) == known:
+        return
+    await config_manager.set("immich.version", str(version))
+    message = f"Immich-Version: {known} → {version}" if known else f"Immich-Version: {version}"
+    if version.untested:
+        await log_warning(
+            "immich", f"{message} — mit MediaAssistant {VERSION} noch nicht getestet",
+            f"Getestet ist MediaAssistant bis Immich {TESTED_MAJOR}. Die Verarbeitung läuft weiter. "
+            f"Bei Fehlern mit Immich zuerst prüfen, ob es eine neuere Version von MediaAssistant gibt.")
+    else:
+        await log_info("immich", message)
+
+
 async def start_health_watcher(shutdown_event: asyncio.Event):
     """Background task: poll auto-pause state and resume on recovery.
 
@@ -47,6 +75,7 @@ async def start_health_watcher(shutdown_event: asyncio.Event):
     (e.g. DB hiccup) does not kill the watcher permanently.
     """
     logger.info("health_watcher started (default interval %ds)", DEFAULT_INTERVAL_SEC)
+    version_due = 0.0
     while not shutdown_event.is_set():
         try:
             interval = int(await config_manager.get("health.check_interval", DEFAULT_INTERVAL_SEC))
@@ -62,6 +91,9 @@ async def start_health_watcher(shutdown_event: asyncio.Event):
                     await _resume_pipeline(reason, detail)
                 else:
                     logger.debug("health_watcher: %s still down — %s", reason, detail)
+            if time.monotonic() >= version_due:
+                version_due = time.monotonic() + VERSION_INTERVAL_SEC
+                await note_immich_version()
         except asyncio.CancelledError:
             raise
         except Exception as e:

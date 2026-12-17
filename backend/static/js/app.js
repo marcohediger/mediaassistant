@@ -1443,8 +1443,8 @@
     const list = document.getElementById("status-menu-list");
 
     function render(data) {
-      const counted = data.overall === "error" ? "error" : "misconfigured";
-      const n = data.modules.filter(function (m) { return m.status === counted; }).length;
+      const counted = data.overall === "error" ? ["error"] : ["misconfigured", "warning"];
+      const n = data.modules.filter(function (m) { return counted.includes(m.status); }).length;
       const text = labels[data.overall].replace("{n}", n);
       root.dataset.state = data.overall;
       summary.textContent = text;

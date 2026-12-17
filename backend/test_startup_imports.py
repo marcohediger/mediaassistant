@@ -35,12 +35,19 @@ def main() -> int:
     def watcher():
         from filewatcher import start_filewatcher  # noqa: F401
 
+    def exiftool():
+        import subprocess
+        out = subprocess.run(["exiftool", "-ver"], capture_output=True, text=True, timeout=30).stdout.strip()
+        found = tuple(int(x) for x in out.split("."))
+        assert not (13, 20) <= found < (13, 68), f"ExifTool {out}: CVE-2026-151084, ab 13.68 behoben"
+
     check("version.py liefert VERSION und VERSION_DATE", version)
     check("main.py importiert und registriert Routen", app)
     check("pipeline importiert", pipeline)
     check("filewatcher importiert", watcher)
+    check("ExifTool führt keinen Code aus Bildern aus (CVE-2026-151084)", exiftool)
 
-    print(f"\n{4 - len(failed)}/4 bestanden")
+    print(f"\n{5 - len(failed)}/5 bestanden")
     return 1 if failed else 0
 
 

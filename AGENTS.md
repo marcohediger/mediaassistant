@@ -249,10 +249,25 @@ vollständige **Immich-Instanz** und alle Hilfsdienste verfügbar.
 | Container | Zugang | Zweck |
 |---|---|---|
 | `mediaassistant-dev` | `http://localhost:8000` | MA Dev (hot-reload) |
-| `immich_server` | `http://<dev-host>:2283` | Immich API + Web-UI (**v3.3.5**, wie Produktion; seit 2026-10-24, vorher 3.1.0 — beim Update der Produktion Dev nachziehen: `immich/.env` `IMMICH_VERSION`, Images mit der offiziellen `docker-compose.yml` des Releases abgleichen, vorher `pg_dumpall` sichern; gemessenes Verhalten in [`docs/IMMICH_3_VERHALTEN.md`](docs/IMMICH_3_VERHALTEN.md)) |
+| `immich_server` | `http://<dev-host>:2283` | Immich API + Web-UI (**v3.4.3** seit 2026-12-17; hält sich selbst aktuell, siehe „Immich auf Dev aktuell halten“ unten; gemessenes Verhalten in [`docs/IMMICH_3_VERHALTEN.md`](docs/IMMICH_3_VERHALTEN.md)) |
 | `immich_machine_learning` | intern | Immich ML |
 | `immich_redis` | intern | Redis für Immich |
 | `immich_postgres` | intern | PostgreSQL für Immich |
+
+**Immich auf Dev aktuell halten:** `immich/update.sh` (gitignoriert, nur auf
+dem Entwicklungsrechner) hebt Dev täglich auf das neueste stabile Release,
+gestartet vom systemd-Benutzer-Timer `immich-dev-update` (05:00, nach dem
+nächsten Start nachgeholt). Reihenfolge: Datenbank sichern, Images von Postgres
+und Valkey mit der `docker-compose.yml` des Releases abgleichen, laden, starten,
+warten bis die neue Version antwortet. Es wartet, solange ein Testskript läuft
+oder Jobs in Arbeit sind. Eine **neue Hauptversion** oder ein anderes
+Datenbank-Image macht es nie von selbst (`WARTET` im Protokoll): erst
+Änderungen lesen, dann `immich/update.sh --major`, dann alle Immich-Tests, und
+erst wenn sie grün sind `TESTED_MAJOR` in `immich_client.py` anheben (sonst
+zeigt MediaAssistant die Version als ungetestet).
+- **Vor jedem Testlauf** `tail immich/update.log` lesen: Ist Immich seit dem
+  letzten Lauf neuer, gehört die Version in die Spalte von `TESTRESULTS.md`.
+- Vorabversionen (`-rc`) kommen nie auf Dev.
 
 **Immich API-Key:** In der MA-Dev-DB verschlüsselt gespeichert
 (`config.immich.api_key`). Entschlüsselung:
@@ -298,7 +313,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_retry_file_lifecycle.py` | 110 Asserts: kompletter Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, immich+file-storage, error+warning, missing-file, stale-warning, stuck-state) | `docker exec mediaassistant-dev python /app/test_retry_file_lifecycle.py` |
 | `backend/test_testplan_final.py` | 51 Prüfungen: API/UI Smoke-Tests | `docker exec mediaassistant-dev python /app/test_testplan_final.py` |
 | `backend/test_ai_backends.py` | AI-Backend-Loadbalancer | `docker exec mediaassistant-dev python /app/test_ai_backends.py` |
-| `backend/test_startup_imports.py` | Startpfad importierbar (Release-Vorstufe) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
+| `backend/test_startup_imports.py` | Startpfad importierbar, ExifTool ohne CVE-2026-151084 (Release-Vorstufe, auch am gebauten Image) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
 | `backend/test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `docker exec mediaassistant-dev python /app/test_sets_migration.py [quelle]` |
 | `backend/test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz | `docker exec mediaassistant-dev python /app/test_fileops.py` |
 | `backend/test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich, Start-Verdrahtung | `docker exec mediaassistant-dev python /app/test_fileops_immich.py` |
@@ -325,6 +340,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_storage.py` | Fehlendes Laufwerk (`storage.py`): Regeln der Markierung, `fileops` verweigert vor dem Intent, Prüfen markiert nichts als fehlend, Abgleich lässt offen, Watchdog, Parken aus „Review", Retry, Scanner, Pause von Hand, Knopf „neu markieren", Wartung „Verwaiste aufräumen" und „Erledigte Duplikat-Fehler aufräumen" ohne Laufwerk; Teile wählbar | `docker exec mediaassistant-dev python /app/test_storage.py [S1 … S12]` |
 | `backend/test_archive.py` | Alte Ablage (`archive_check.py`) gegen echtes Immich: Ordnerwahl und Ablehnungen (ausserhalb, Link nach draussen, Markierung), Prüfen (in Immich, nur im Papierkorb, nicht da, andere Namen, übersprungene Dateien und Ordner, zweite Prüfung ohne Lesen), Löschen (Anzahl geändert, Immich erneut gefragt, geänderte Datei bleibt, Vorschaubilder und leere Ordner, Protokoll und Systemlog je Datei), Diagnose nur lesend, Abbrechen; Teile wählbar | `docker exec mediaassistant-dev python /app/test_archive.py [P C D G F X]` |
 | `backend/test_idle_load.py` | Last im Leerlauf: Abfragepläne des Dashboards und des Immich-Abrufs (Index statt ganze Job-Tabelle), Abfragen pro Sekunde der laufenden App ohne Arbeit, Diagnose `process` und `?profile=` (nur eine gleichzeitig, ohne Parameter und Job-Namen, Token nötig); Pipeline muss leer sein; Teile wählbar | `docker exec mediaassistant-dev python /app/test_idle_load.py [Q I D]` |
+| `backend/test_immich_version.py` | Version von Immich (`immich_client.server_version`): im Status-Menü und in der Diagnose (V), ungetestete Hauptversion gelb, ohne die Pipeline anzuhalten (S), Wechsel einmal im Systemlog (L), Assets ändern mit `PATCH`, sonst `PUT` (P, Stellvertreter für ein Immich ohne den einen oder anderen Weg), echtes Immich (R); Teile wählbar | `docker exec mediaassistant-dev python /app/test_immich_version.py [V S L P R]` |
 | `backend/test_loop_watchdog.py` | Wächter der Event-Loop (`loop_watchdog.py`): blockierte Loop → Stacks aller Threads mit der blockierenden Funktion im Systemlog, Abzug eines beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei normaler Loop; lesbar wie Live es braucht (W4: Thread der Loop zuerst, wartende Threads gezählt), zweiter Hänger während einer Meldung mit eigenem Abzug (W5), ganzer Abzug über die Diagnose mit `?detail=` (W6), eine Meldung, die auf die Datenbank wartet, ist kein Hänger (W7) | `docker exec mediaassistant-dev python /app/test_loop_watchdog.py` |
 
 ### KI für Testläufe: Modell von Live oder externe schnelle KI
@@ -384,6 +400,12 @@ startete nicht, obwohl der Code nur im Setup-Router geändert war.
 **Upgrade:** Version in `constraints.txt` ändern, Image bauen, am gebauten
 Image `test_startup_imports.py` und die E2E-Suite laufen lassen, dann
 releasen. Nie `constraints.txt` weglassen, um „schnell" zu bauen.
+
+**ExifTool** kommt seit 3.11.5 als festes Paket (Debian sid, mit Prüfsumme) ins
+Image, nicht aus trixie: CVE-2026-151084. Neuere Version: Datei und SHA-1 unter
+`https://snapshot.debian.org/mr/package/libimage-exiftool-perl/<version>/allfiles`,
+SHA-256 aus der `Packages`-Datei von Debian, beides im Dockerfile ändern. Hat
+trixie selbst ≥ 13.68, kann die Zeile `ADD` weg.
 
 ### Pflicht-E2E-Test: Release-Gate
 
@@ -735,6 +757,14 @@ Immich 3 nicht mehr.
 seiner Unterebenen („03 Orte/Schweiz“ findet „…/Schweiz/Bern“). Zwei Tags in
 **einer** Suche (`tagIds: [a, b]`) liefern dagegen nichts, auch wenn ein Bild
 beide trägt — die Schnittmenge selbst aus zwei Listen bilden.
+
+### Unterschiede zwischen Versionen: nach der Antwort richten
+
+Wo Immich je nach Version anders arbeitet, zuerst den neuen Weg versuchen und
+bei 404/405 den alten (`immich_client._change`: `PATCH`, sonst `PUT`). Nach der
+Versionsnummer (`server_version()`) nur verzweigen, wenn dieselbe Anfrage je
+nach Version etwas anderes bewirkt. Das funktioniert auch mit Versionen, die es
+noch nicht gibt.
 
 ### `search/metadata` zählt die Seite, nicht den Treffer
 

@@ -367,6 +367,9 @@ async def diagnostics(request: Request):
     except Exception as e:
         modules = {"error": f"{type(e).__name__}: {e}"[:200]}
 
+    from immich_client import TESTED_MAJOR, server_version
+    immich_version = await server_version()
+
     return JSONResponse({
         "version": VERSION,
         "version_date": VERSION_DATE,
@@ -393,6 +396,8 @@ async def diagnostics(request: Request):
         },
         "immich": {
             "url": immich_url,
+            "version": str(immich_version) if immich_version else None,
+            "version_tested_major": TESTED_MAJOR,
             "public_url": await config_manager.get("immich.public_url", ""),
             "api_key": await _secret_state("immich.api_key"),
             "extra_users": immich_users,

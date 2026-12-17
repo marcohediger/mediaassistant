@@ -29,7 +29,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | Skript | Was | Teile / Argumente |
 |---|---|---|
 | `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-44 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
-| `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen (auch am gebauten Image) | — |
+| `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen; ExifTool ohne CVE-2026-151084 (auch am gebauten Image) | — |
 | `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
 | `test_testplan_final.py` | API/UI-Smoke-Tests zu den Abschnitten 1–12 | — |
@@ -50,6 +50,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | `test_executor.py` | Ausführung nach Abhängigkeiten: Register, IA-03 als Seiten-Task, Betriebsmittel-Grenzen | — |
 | `test_history_view.py` | `job_view.module_blocks`, Verlauf, Exemplare, `/api/history/*`, Wiederherstellen, Bestandsprüfung | — |
 | `test_storage.py` | Fehlendes Laufwerk (`storage.py`): Markierung, Pause, Parken, Scanner, Wartung ohne Laufwerk | `S1 … S12` |
+| `test_immich_version.py` | Version von Immich: Anzeige, ungetestete Hauptversion, Wechsel im Systemlog; Assets ändern mit `PATCH`, sonst `PUT` | `V S L P R` |
 | `test_loop_watchdog.py` | Wächter der Event-Loop: blockierte Loop → Stacks aller Threads im Systemlog | — |
 | `test_idle_load.py` | Last im Leerlauf: Abfragepläne mit Index, Anfragen pro Sekunde, Diagnose `process`/`?profile=`, Speicher zurückgeben | `Q I D R` |
 | `test_folder_structure.py` | Ordnerstruktur als Tags und Alben (`folder_path.py`, Optionen pro Set) | — |
@@ -261,7 +262,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 
 ### Dashboard
 - **WEB-01:** Statistiken korrekt (Total, Done, Errors, Queue, Duplicates, Review)
-- **WEB-02:** Modul-Status mit Health-Checks (KI, Geocoding, SMTP, Filewatcher, Immich)
+- **WEB-02:** Modul-Status mit Health-Checks (KI, Geocoding, SMTP, Filewatcher, Immich mit Version; gelb bei ungetesteter Hauptversion)
 - **WEB-03:** Letzte Verarbeitungen mit Auto-Refresh
 
 ### Einstellungen

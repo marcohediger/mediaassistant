@@ -119,7 +119,8 @@ async def check(reason: str) -> tuple[bool, str]:
     if fn is None:
         # A reason nobody knows any more must not keep the pipeline stopped.
         return True, "unknown reason — auto-clearing"
-    return await fn(await ui_texts())
+    ok, detail, *_ = await fn(await ui_texts())
+    return ok, detail
 
 
 async def down(resource: str, exc: BaseException | None = None) -> tuple[str, str] | None:

@@ -142,6 +142,8 @@ Ordner-Tags und -Alben eines Jobs: `folder_path.folder_options` /
 | `get_user_api_key` | `async (user_id: int) -> str \| None` | Entschlüsselter API-Key eines ImmichUser. |
 | `get_immich_web_url` | `async () -> str` | Adresse für Links im Browser („In Immich öffnen“), `immich.public_url` statt der internen `immich.url`. |
 | `check_connection` | `async (*, api_key=None) -> tuple[bool, str]` | Verbindungstest. |
+| `server_version` | `async () -> Version \| None` | Version des eingestellten Immich; `Version.untested` = Hauptversion neuer als `TESTED_MAJOR`. |
+| `_change` | `async (client, url, *, headers, body) -> Response` | Assets ändern: `PATCH`, bei 404/405 `PUT` (Immich vor 3). |
 
 ### Upload & Download
 

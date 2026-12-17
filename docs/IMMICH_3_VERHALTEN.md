@@ -25,6 +25,12 @@ Der Kern ist als Test festgehalten:
 | Suche ohne `visibility` liefert in 3.x **alle** Sichtbarkeiten ausser `locked`. | `get_recent_assets` setzt jetzt `visibility: "timeline"` (Verhalten wie 2.x). |
 | Ein mit `lock_asset` gesperrtes Asset sieht der API-Key nicht mehr (GET und DELETE → 400). | Im Register darf ein gesperrtes Immich-Exemplar nicht als „missing" gelten; es lässt sich per API auch nicht mehr löschen. |
 
+## Upgrade 3.3.5 → 3.4.3 (2026-12-17)
+
+Mit `immich/update.sh`, 41 Sekunden, drei Migrationen, neuer Valkey-Digest, Postgres-Image unverändert. Verglichen wurden die API-Beschreibungen beider Versionen: Kein Endpunkt, den MediaAssistant benutzt, ist entfernt oder in Parametern, Anfrage oder Antwort geändert. 3.4.3 schliesst eine kritische Lücke (Code-Ausführung über ExifTool beim Hochladen, CVE-2026-151084). `MACHINE_LEARNING_MODEL_REVISION: v2` aus der neuen `docker-compose.yml` ist auf Dev bewusst nicht gesetzt (ändert nur die Vektoren der intelligenten Suche).
+
+**Ausblick:** Immich 4 macht `PATCH` zum Standard für `/assets/{id}`, `/assets`, `/tags/{id}` und `/users/me`; `PUT` geht dort noch und fällt laut Immichs API-Beschreibung erst in **5** weg. MA nimmt seit 3.11.5 `PATCH` und nur bei 404/405 `PUT` (`immich_client._change`); gemessen auf 3.4.3 für Beschreibung, Bewertung und Archivieren.
+
 ## Upgrade 3.1.0 → 3.3.5 (2026-10-24)
 
 Produktion lief bereits 3.3.5. Nötig waren nur `IMMICH_VERSION=v3.3.5` und der neue Valkey-Digest samt strengerem Gesundheitscheck (`redis-cli ping | grep -q PONG`) aus der offiziellen `docker-compose.yml` des Releases; Postgres-Image unverändert. Vorher `pg_dumpall` gesichert. Assets, Tags und Alben vorher/nachher identisch (437 / 374 / 93), `test_immich_trash.py` 19/19 — die Messungen dieses Dokuments gelten auch für 3.3.5. Achtung: die GitHub-Registry antwortete zeitweise mit `toomanyrequests`/`unauthorized`; einfach später erneut ziehen.

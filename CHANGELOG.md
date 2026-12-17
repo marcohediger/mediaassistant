@@ -1,5 +1,53 @@
 # Changelog
 
+## v3.11.5 — 2026-12-17
+
+### Sicherheit: ExifTool 13.68 (CVE-2026-151084)
+
+ExifTool 13.20 bis 13.67 führt Perl-Code aus, der in den Metadaten eines
+Bildes steht, sobald Tags kopiert werden. Das Image enthielt 13.25 aus Debian
+trixie. Betroffen war MediaAssistant beim Anlegen einer Sidecar
+(`exiftool -o datei.xmp bild.jpg`, IA-07): Dieser Aufruf kopiert die Tags des
+Bildes und läuft durch die verwundbare Funktion, nachgeprüft mit einer
+harmlosen Ablaufverfolgung. Lesen und direktes Schreiben laufen nicht
+hindurch. Gefährlich war nur ein präpariertes Bild im Eingang oder in Immich.
+
+Debian liefert für trixie noch keine Korrektur, ein neuer Build allein hätte
+nichts geändert. Das Dockerfile installiert jetzt das Paket 13.68 aus Debian
+sid aus dem dauerhaften Archiv, mit fester Prüfsumme.
+`test_startup_imports.py` lehnt ein Image mit einer betroffenen Version ab.
+
+**Immich hat dieselbe Lücke**, behoben in Immich 3.4.3.
+
+### UI: Version von Immich sichtbar, Hinweis bei ungetesteter Hauptversion
+
+MediaAssistant prüfte bisher nur, ob Immich erreichbar ist und der Schlüssel
+stimmt. Jetzt steht die Version im Status-Menü („Verbunden · 3.4.3“) und in
+der Diagnose (`immich.version`). Ist die Hauptversion neuer als die getestete,
+wird der Punkt gelb: „mit MediaAssistant noch nicht getestet“. Die
+Verarbeitung läuft weiter; Nebenversionen lösen keinen Hinweis aus.
+
+Wechselt die Version, steht das einmal im Systemlog
+(„Immich-Version: 3.4.2 → 3.4.3“). So lässt sich erkennen, ob ein Problem mit
+einem Update von Immich angefangen hat.
+
+Am Handy war das Status-Menü links abgeschnitten, der farbige Punkt fehlte
+ganz. Es bleibt jetzt im Bild.
+
+### Immich: Assets mit PATCH ändern
+
+Beschreibung, Bewertung, Archivieren und Sperren schickte MediaAssistant mit
+`PUT`. Immich nimmt dafür seit 3.0 `PATCH` und entfernt `PUT` in Version 5.
+MediaAssistant nimmt jetzt `PATCH`; kennt ein älteres Immich den Weg nicht
+(404), geht dasselbe als `PUT`. Entschieden wird nach der Antwort, nicht nach
+der Versionsnummer.
+
+### Test
+
+`test_immich_version.py` (26 Prüfungen, vorher 6 von 8 rot) mit echtem Immich
+und mit Stellvertretern für Immich 2, 4 und 5. Der volle Testlauf lief gegen
+Immich 3.4.3, zuerst mit 3.11.4, dann mit 3.11.5.
+
 ## v3.11.4 — 2026-12-17
 
 ### UI: Duplikat-Seite nennt die Dauer von Videos und weitere Angaben

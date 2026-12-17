@@ -234,12 +234,21 @@ async def _check_filewatcher(i18n: dict) -> tuple[bool, str]:
     return True, _t("status_inboxes_active", i18n).replace("{n}", str(len(inboxes)))
 
 
-async def _check_immich(i18n: dict) -> tuple[bool, str]:
-    from immich_client import check_connection, describe_connection_detail
+async def _check_immich(i18n: dict) -> tuple[bool, str, str]:
+    """(usable, detail, state): an untested major version is usable, but the
+    menu names it (state "warning")."""
+    from immich_client import check_connection, describe_connection_detail, server_version
     ok, detail = await check_connection()
-    if ok:
-        return True, _t("status_connected", i18n)
-    return False, describe_connection_detail(detail, i18n)
+    if not ok:
+        return False, describe_connection_detail(detail, i18n), "error"
+    detail = _t("status_connected", i18n)
+    version = await server_version()
+    if version is None:
+        return True, detail, "ready"
+    detail = f"{detail} · {version}"
+    if version.untested:
+        return True, f"{detail} — {_t('status_untested', i18n)}", "warning"
+    return True, detail, "ready"
 
 
 MODULE_HEALTH_CHECKS = {
@@ -300,9 +309,9 @@ async def _get_module_status(i18n: dict, *, record: bool = True) -> list[dict]:
             else:
                 health_check = MODULE_HEALTH_CHECKS.get(m.name)
                 if health_check:
-                    healthy, detail = await health_check(i18n)
+                    healthy, detail, *state = await health_check(i18n)
                     if healthy:
-                        status = "ready"
+                        status = state[0] if state else "ready"
                         if record and _last_module_status.get(m.name) == "error":
                             await log_info(m.name, "Connection restored", detail)
                     else:
@@ -548,7 +557,7 @@ async def modules_json():
     states = {m["status"] for m in modules}
     if "error" in states:
         overall = "error"
-    elif "misconfigured" in states:
+    elif states & {"misconfigured", "warning"}:
         overall = "warn"
     elif "ready" in states:
         overall = "ok"

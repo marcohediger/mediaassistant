@@ -316,7 +316,18 @@ Status für die Rücknahme.
 
 ---
 
-## Neu erkannt (2026-11-03 … 2026-12-13)
+## Neu erkannt (2026-11-03 … 2026-12-17)
+
+### S-19 — ExifTool führt Code aus Bildern aus (CVE-2026-151084) — ✅ behoben (v3.11.5)
+**Betrifft:** Image (Debian 13), IA-07 beim Anlegen einer Sidecar
+
+ExifTool 13.20 bis 13.67 wertet beim Kopieren von Tags Perl-Code aus, der als
+JSON in den Metadaten steht. `exiftool -o datei.xmp bild.jpg` kopiert Tags; das
+Image enthielt bis 3.11.4 die Version 13.25. Nötig war ein präpariertes Bild im
+Eingang oder in Immich. Seit 3.11.5 liegt 13.68 als festes Paket im Image, weil
+trixie keine Korrektur anbietet; `test_startup_imports.py` prüft die Version.
+**Folge der Festlegung:** `apt-get upgrade` erneuert ExifTool nicht mehr von
+selbst, künftige Lücken verlangen eine neue Zeile im Dockerfile.
 
 ### S-13 — App hängt, wenn die Platten des NAS überlastet sind — 🔶 offen, Abzug lesbar (v3.11.3)
 **Datei:** `backend/loop_watchdog.py` (Wächter); Ursache unbekannt
@@ -648,7 +659,7 @@ und produziert Phantom-Fehler.
 Die drei Kandidaten von 2026-04-20 sind erledigt: N-6 und N-7 in v2.31.3,
 der Overlap-Puffer von H-3 in v3.0.0; S-9 in v3.2.0.
 
-Stand 2026-12-13: **S-13** (App hängt) — der Abzug ist seit v3.11.3 lesbar;
+Stand 2026-12-17: **S-13** (App hängt) — der Abzug ist seit v3.11.3 lesbar;
 beim nächsten Hänger die Stelle beheben, die er nennt. Danach bei Bedarf M-7
 (Klammern in Sortier-Regeln) und M-3 (Zeitzone; betrifft vor allem Videos,
 deren Zeit im Container in UTC steht).

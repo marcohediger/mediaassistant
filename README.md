@@ -336,7 +336,9 @@ reaches the token check.
 The report covers the version, pipeline state, every module's health, the
 settings, job counts, the Immich and AI connectivity probes, the inbox
 directories, the most recent log entries, the maintenance task running now,
-and the summary of the old-archive check. `?task=<name>` returns the stored
+and the summary of the old-archive check. `immich.version` is the version the
+connected Immich reports; the status menu shows it too and turns yellow when its
+major version has not been tested with this MediaAssistant yet. `?task=<name>` returns the stored
 results of a tool or maintenance task, `?status=<status>&since=<date>` the
 jobs of one status changed since a date.
 

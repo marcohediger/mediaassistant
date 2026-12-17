@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from typing import NamedTuple
 import httpx
 from config import config_manager
 from system_logger import log_info, log_warning
@@ -27,6 +28,50 @@ async def _resolve_api_key(api_key_override: str | None = None) -> tuple[str, st
         return url, api_key_override
     api_key = await config_manager.get("immich.api_key", "")
     return url, api_key
+
+
+# Newest major version of Immich the test suite ran against. A newer one is
+# named in the services menu and the system log; nothing stops because of it.
+# Raise it once all tests that talk to Immich passed against that version.
+TESTED_MAJOR = 3
+
+
+class Version(NamedTuple):
+    major: int
+    minor: int
+    patch: int
+    prerelease: int | None = None
+
+    @property
+    def untested(self) -> bool:
+        return self.major > TESTED_MAJOR
+
+    def __str__(self) -> str:
+        text = f"{self.major}.{self.minor}.{self.patch}"
+        return text if self.prerelease is None else f"{text}-rc.{self.prerelease}"
+
+
+async def server_version() -> Version | None:
+    """The version of the configured Immich, None when it does not tell."""
+    url, _ = await _resolve_api_key()
+    if not url:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            data = (await client.get(f"{url}/api/server/version")).json()
+        return Version(int(data["major"]), int(data["minor"]), int(data["patch"]), data.get("prerelease"))
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
+        return None
+
+
+async def _change(client: httpx.AsyncClient, url: str, *, headers: dict, body: dict) -> httpx.Response:
+    """Change assets with PATCH, which Immich takes since 3.0. An older one
+    does not know that route (404) and gets the same as PUT, which Immich
+    drops in version 5."""
+    resp = await client.patch(url, headers=headers, json=body)
+    if resp.status_code in (404, 405):
+        resp = await client.put(url, headers=headers, json=body)
+    return resp
 
 
 async def get_user_api_key(user_id: int) -> str | None:
@@ -233,18 +278,18 @@ async def archive_asset(asset_id: str, *, api_key: str | None = None) -> dict:
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             # Try new API first (v1.133.0+): visibility enum
-            resp = await client.put(
-                f"{url}/api/assets",
+            resp = await _change(
+                client, f"{url}/api/assets",
                 headers=headers,
-                json={"ids": [asset_id], "visibility": "archive"},
+                body={"ids": [asset_id], "visibility": "archive"},
             )
 
             if resp.status_code not in (200, 204):
                 # New API not supported → try legacy
-                resp = await client.put(
-                    f"{url}/api/assets",
+                resp = await _change(
+                    client, f"{url}/api/assets",
                     headers=headers,
-                    json={"ids": [asset_id], "isArchived": True},
+                    body={"ids": [asset_id], "isArchived": True},
                 )
             else:
                 # New API returned 200, but verify it actually worked
@@ -258,10 +303,10 @@ async def archive_asset(asset_id: str, *, api_key: str | None = None) -> dict:
                     )
                 if not actually_archived:
                     logger.warning("Visibility API returned 200 but asset %s not archived, trying legacy API", asset_id)
-                    resp = await client.put(
-                        f"{url}/api/assets",
+                    resp = await _change(
+                        client, f"{url}/api/assets",
                         headers=headers,
-                        json={"ids": [asset_id], "isArchived": True},
+                        body={"ids": [asset_id], "isArchived": True},
                     )
 
         if resp.status_code not in (200, 204):
@@ -280,7 +325,7 @@ async def archive_asset(asset_id: str, *, api_key: str | None = None) -> dict:
 
 
 async def update_asset_description(asset_id: str, description: str, *, api_key: str | None = None) -> dict:
-    """Update the description of an asset in Immich via PUT /api/assets/{id}.
+    """Update the description of an asset in Immich (/api/assets/{id}).
 
     Used by IA-08 for Immich-poller jobs in sidecar mode where the XMP
     sidecar is not re-uploaded — the description would otherwise be lost
@@ -292,10 +337,10 @@ async def update_asset_description(asset_id: str, description: str, *, api_key: 
 
     headers = {"x-api-key": api_key, "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.put(
-            f"{url}/api/assets/{asset_id}",
+        resp = await _change(
+            client, f"{url}/api/assets/{asset_id}",
             headers=headers,
-            json={"description": description},
+            body={"description": description},
         )
     if resp.status_code not in (200, 204):
         raise RuntimeError(f"Immich update description failed: HTTP {resp.status_code} — {resp.text[:200]}")
@@ -313,10 +358,10 @@ async def lock_asset(asset_id: str, *, api_key: str | None = None) -> dict:
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.put(
-                f"{url}/api/assets",
+            resp = await _change(
+                client, f"{url}/api/assets",
                 headers=headers,
-                json={"ids": [asset_id], "visibility": "locked"},
+                body={"ids": [asset_id], "visibility": "locked"},
             )
 
         if resp.status_code not in (200, 204):
@@ -1303,15 +1348,15 @@ async def check_checksums(checksums, *, api_key: str | None = None) -> dict[str,
 
 
 async def set_asset_rating(asset_id: str, rating: int, *, api_key: str | None = None) -> None:
-    """Set an asset's rating (PUT /api/assets/{id})."""
+    """Set an asset's rating (/api/assets/{id})."""
     url, api_key = await _resolve_api_key(api_key)
     if not url or not api_key:
         raise RuntimeError("Immich URL or API key not configured")
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.put(
-            f"{url}/api/assets/{asset_id}",
+        resp = await _change(
+            client, f"{url}/api/assets/{asset_id}",
             headers={"x-api-key": api_key, "Content-Type": "application/json"},
-            json={"rating": rating},
+            body={"rating": rating},
         )
     if resp.status_code not in (200, 204):
         raise RuntimeError(
