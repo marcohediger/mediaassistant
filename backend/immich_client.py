@@ -33,7 +33,7 @@ async def _resolve_api_key(api_key_override: str | None = None) -> tuple[str, st
 # Newest major version of Immich the test suite ran against. A newer one is
 # named in the services menu and the system log; nothing stops because of it.
 # Raise it once all tests that talk to Immich passed against that version.
-TESTED_MAJOR = 3
+TESTED_MAJOR = 4
 
 
 class Version(NamedTuple):

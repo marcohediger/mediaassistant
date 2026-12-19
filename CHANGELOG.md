@@ -1,5 +1,43 @@
 # Changelog
 
+## v3.11.7 — 2026-12-19
+
+### Immich 4 getestet
+
+Immich 4.0.0 ist seit dem 2026-12-18 erschienen. Seither zeigte MediaAssistant
+es im Status-Menü gelb als „noch nicht getestet“ an. Jetzt läuft Dev mit
+4.0.0, und alle Tests sind dagegen grün. Getestet ist MediaAssistant damit bis
+Immich 4.
+
+Verglichen wurden die API-Beschreibungen von 3.4.3 und 4.0.0 für jeden
+Endpunkt, den MediaAssistant benutzt. Was Immich 4 ändert, trifft
+MediaAssistant nicht:
+
+- `PUT` zum Ändern von Assets und Tags ist nicht mehr beschrieben, nur noch
+  `PATCH`. MediaAssistant nimmt seit 3.11.5 `PATCH`. `PUT` antwortet auf 4.0.0
+  übrigens weiterhin.
+- Die Suche liefert kein `total` mehr. MediaAssistant zählt über eine eigene
+  Abfrage (`search/statistics`), die es weiterhin gibt. Blättern mit `page`
+  geht noch: Der Immich-Abruf holt auf Dev alle 648 Bilder, keines doppelt.
+- Anfragen müssen JSON sein (ausser beim Hochladen). Das war bei
+  MediaAssistant schon so.
+- Die Felder `deviceId` und `deviceAssetId` sind endgültig weg. Der Upload
+  schickt sie für Immich 2 noch mit, Immich 4 nimmt ihn trotzdem an.
+- Das Datum beim Hochladen braucht Sekunden. MediaAssistant schickt sie immer.
+
+Postgres 19 empfiehlt Immich 4, verlangt es aber nicht. Für MediaAssistant ist
+das gleich, es spricht nur mit der Schnittstelle von Immich.
+
+Auf Live lief das Update schon: Immich war dabei einige Minuten nicht
+erreichbar. Die Pipeline hielt wie vorgesehen an und lief danach mit 4.0.0
+von selbst weiter, ohne Fehler.
+
+### Test
+
+Alle Testskripte gegen Immich 4.0.0, der End-to-End-Test mit 348 von 348
+Prüfungen. Danach Dev auf Postgres 19 umgestellt und die Tests mit Immich
+nochmals laufen lassen, ebenfalls grün.
+
 ## v3.11.6 — 2026-12-17
 
 ### Fix: Grosse Videos scheiterten beim Upload nach Immich, auch bei jedem Retry

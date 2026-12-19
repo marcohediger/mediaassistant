@@ -249,7 +249,7 @@ vollständige **Immich-Instanz** und alle Hilfsdienste verfügbar.
 | Container | Zugang | Zweck |
 |---|---|---|
 | `mediaassistant-dev` | `http://localhost:8000` | MA Dev (hot-reload) |
-| `immich_server` | `http://<dev-host>:2283` | Immich API + Web-UI (**v3.4.3** seit 2026-12-17; hält sich selbst aktuell, siehe „Immich auf Dev aktuell halten“ unten; gemessenes Verhalten in [`docs/IMMICH_3_VERHALTEN.md`](docs/IMMICH_3_VERHALTEN.md)) |
+| `immich_server` | `http://<dev-host>:2283` | Immich API + Web-UI (**v4.0.0** seit 2026-12-19, Postgres 19; hält sich selbst aktuell, siehe „Immich auf Dev aktuell halten“ unten; gemessenes Verhalten in [`docs/IMMICH_3_VERHALTEN.md`](docs/IMMICH_3_VERHALTEN.md)) |
 | `immich_machine_learning` | intern | Immich ML |
 | `immich_redis` | intern | Redis für Immich |
 | `immich_postgres` | intern | PostgreSQL für Immich |

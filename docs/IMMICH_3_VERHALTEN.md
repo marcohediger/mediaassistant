@@ -25,6 +25,28 @@ Der Kern ist als Test festgehalten:
 | Suche ohne `visibility` liefert in 3.x **alle** Sichtbarkeiten ausser `locked`. | `get_recent_assets` setzt jetzt `visibility: "timeline"` (Verhalten wie 2.x). |
 | Ein mit `lock_asset` gesperrtes Asset sieht der API-Key nicht mehr (GET und DELETE → 400). | Im Register darf ein gesperrtes Immich-Exemplar nicht als „missing" gelten; es lässt sich per API auch nicht mehr löschen. |
 
+## Upgrade 3.4.3 → 4.0.0 (2026-12-19)
+
+Von Hand (`IMMICH_VERSION=v4.0.0`, neue Hauptversion), vorher `pg_dumpall` gesichert. Postgres 14 blieb zuerst, wie es Immich 4 erlaubt; der Ordner `/cache` aus der neuen `docker-compose.yml` ist eingebunden. Live lief 4.0.0 schon: Während des Updates war Immich einige Minuten weg, die Pipeline hielt an (`immich_unreachable`) und lief danach von selbst weiter.
+
+Verglichen wurden die API-Beschreibungen beider Versionen für jeden Endpunkt, den MediaAssistant benutzt, dazu gemessen auf Dev:
+
+| Änderung in 4.0 | Wirkung auf MA |
+|---|---|
+| `PUT` auf `/assets`, `/assets/{id}`, `/tags/{id}`, `/users/me` nicht mehr beschrieben, nur noch `PATCH` | `PUT` antwortet auf 4.0.0 weiterhin (gemessen). MA nimmt seit 3.11.5 `PATCH` (`immich_client._change`). |
+| Suchantwort ohne `total`, `facets`, `albums` | MA zählt über `search/statistics` (hat `total` weiterhin) und liest nur `assets.items`, `nextPage`, `nextCursor`. |
+| `page` in der Suche veraltet, `cursor` neu | Mit `page` liefert 4.0.0 weiterhin `nextPage` (gemessen: Poller-Blättern holt alle 648 Bilder, keines doppelt). |
+| Formular-Bodies nur noch bei Endpunkten, die sie brauchen | MA schickt ausser beim Upload überall JSON. |
+| `deviceId`, `deviceAssetId` endgültig entfernt | Upload mit den Feldern antwortet weiterhin `201` (Live seit dem Update). |
+| Datum im Upload (`fileCreatedAt`) braucht Sekunden | MA sendet `isoformat()` mit Sekunden. |
+| Vorschau `size=original` entfernt | MA fragt nur `thumbnail` und `preview`. |
+| Felder, die bisher `""` waren, dürfen `null` sein (Beschreibung von Asset und Album, Namen); in 5 auch in Antworten | MA liest solche Felder mit `or ""`. |
+| Helmet (CSP) standardmässig an | MA bettet Immich nicht ein; Bilder laufen über MA selbst. |
+
+**Postgres 19** ist mit 4.0 empfohlen, aber freiwillig; ab 5 wird alles unter 18 veraltet. MediaAssistant spricht nur mit der API, die Datenbank von Immich ist ihm gleich. Dev ist nach allen Tests umgestellt (Image `19-vectorchord1.5.0-upgrade`, danach `19-vectorchord1.5.0` wie in der `docker-compose.yml` des Releases), damit `immich/update.sh` die nächsten 4.x-Versionen wieder selbst einspielt. Assets, Tags und Alben vorher und nachher gleich; die Immich-Tests danach nochmals grün.
+
+Beim Start meldet 4.0.0 einmal `duplicate key value violates unique constraint "plugin_name_uq"` (API und Microservices legen gleichzeitig das Kern-Plugin an). Das kam schon mit Postgres 14 und ist harmlos, Immich läuft danach normal.
+
 ## Upgrade 3.3.5 → 3.4.3 (2026-12-17)
 
 Mit `immich/update.sh`, 41 Sekunden, drei Migrationen, neuer Valkey-Digest, Postgres-Image unverändert. Verglichen wurden die API-Beschreibungen beider Versionen: Kein Endpunkt, den MediaAssistant benutzt, ist entfernt oder in Parametern, Anfrage oder Antwort geändert. 3.4.3 schliesst eine kritische Lücke (Code-Ausführung über ExifTool beim Hochladen, CVE-2026-151084). `MACHINE_LEARNING_MODEL_REVISION: v2` aus der neuen `docker-compose.yml` ist auf Dev bewusst nicht gesetzt (ändert nur die Vektoren der intelligenten Suche).
