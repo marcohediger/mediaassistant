@@ -9,6 +9,7 @@ All configuration is via environment variables.
 import logging
 import os
 import time
+from urllib.parse import quote
 
 import process_stats
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -87,7 +88,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             next_url = str(request.url.path)
             if request.url.query:
                 next_url += f"?{request.url.query}"
-            return RedirectResponse(url=f"/auth/login?next={next_url}")
+            return RedirectResponse(url=f"/auth/login?next={quote(next_url, safe='/')}")
 
         request.state.user = user
         request.state.user_name = session.get("user_name", "")

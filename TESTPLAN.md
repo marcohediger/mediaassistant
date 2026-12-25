@@ -52,6 +52,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | `test_storage.py` | Fehlendes Laufwerk (`storage.py`): Markierung, Pause, Parken, Scanner, Wartung ohne Laufwerk | `S1 … S12` |
 | `test_immich_version.py` | Version von Immich: Anzeige, ungetestete Hauptversion, Wechsel im Systemlog; Assets ändern mit `PATCH`, sonst `PUT` | `V S L P R` |
 | `test_loop_watchdog.py` | Wächter der Event-Loop: blockierte Loop → Stacks aller Threads im Systemlog | — |
+| `test_sso_login.py` | SSO-Anmeldung gegen einen langsamen, stummen oder nicht erreichbaren SSO-Server; Ziel nach der Anmeldung | — |
 | `test_idle_load.py` | Last im Leerlauf: Abfragepläne mit Index, Anfragen pro Sekunde, Diagnose `process`/`?profile=`, Speicher zurückgeben | `Q I D R` |
 | `test_folder_structure.py` | Ordnerstruktur als Tags und Alben (`folder_path.py`, Optionen pro Set) | — |
 | `test_tag_groups.py` | Tag-Gruppen und Werkzeug „Tags in Gruppen umstellen“ gegen echtes Immich | `e1 … e7 m` |

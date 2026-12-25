@@ -1,5 +1,39 @@
 # Changelog
 
+## v3.11.8 — 2026-12-25
+
+### Fix: SSO-Anmeldung kam nicht weiter, wenn der SSO-Server langsam ist
+
+Auf Live führte die Anmeldung nach dem SSO-Server ohne Meldung zurück auf die
+Anmeldeseite. Der SSO-Server läuft dort auf demselben NAS wie die Pipeline.
+Während sie grosse Videos kopierte, brauchte er 33 bis über 90 s für eine
+Antwort. MediaAssistant wartete auf die Bestätigung der Anmeldung nur 5 s (der
+Standard der HTTP-Bibliothek), gab auf und schrieb den Grund nur ins Protokoll
+des Containers.
+
+- **Warten:** MediaAssistant gibt dem SSO-Server jetzt bis zu 3 Minuten. Der
+  Browser zeigt solange „Warte auf die Antwort des SSO-Servers“ und geht von
+  selbst weiter. Keine Anfrage hängt länger als 3 s, der Reverse Proxy (Grenze
+  60 s) bricht also nichts ab.
+- **Meldung:** Klappt es nicht, nennt die Anmeldeseite den Grund: nicht
+  rechtzeitig geantwortet, nicht erreichbar, fehlgeschlagen oder Anmeldung nicht
+  mehr gültig (zum Beispiel in einem zweiten Tab neu begonnen). Die ersten drei
+  stehen auch im Systemlog, höchstens einmal pro Minute.
+- **Nicht erreichbarer SSO-Server** nach einem Neustart: Meldung statt
+  Serverfehler (HTTP 500).
+
+Beim Nachstellen kamen zwei weitere Fehler zum Vorschein, beide behoben:
+
+- Nach der Anmeldung ging von der gewünschten Adresse alles ab dem zweiten
+  Parameter verloren (`/logs?status=error&page=2` → `/logs?status=error`).
+- Das Ziel nach der Anmeldung durfte auf eine fremde Seite zeigen. Ein
+  präparierter Link hätte nach einer echten Anmeldung dorthin geführt. Erlaubt
+  sind jetzt nur noch Seiten von MediaAssistant.
+
+Getestet mit dem neuen `test_sso_login.py`: ein SSO-Server als Stellvertreter
+mit echtem HTTP und signierten Antworten, der sich verzögern lässt. Vor der
+Korrektur bestanden 8 von 21 Prüfungen, jetzt alle.
+
 ## v3.11.7 — 2026-12-19
 
 ### Immich 4 getestet

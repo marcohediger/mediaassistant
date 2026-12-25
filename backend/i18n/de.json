@@ -1277,7 +1277,12 @@
     "text": "Melde dich mit deinem SSO-Konto an, um auf MediaAssistant zuzugreifen.",
     "logged_out": "Du wurdest erfolgreich abgemeldet.",
     "button": "Mit SSO anmelden",
-    "denied": "Zugriff verweigert. Dein Konto ist nicht berechtigt."
+    "denied": "Zugriff verweigert. Dein Konto ist nicht berechtigt.",
+    "waiting": "Warte auf die Antwort des SSO-Servers. Das kann bis zu drei Minuten dauern, wenn er ausgelastet ist. Lass dieses Fenster offen.",
+    "timeout": "Der SSO-Server hat nicht rechtzeitig geantwortet. Er ist wahrscheinlich ausgelastet. Versuche es später nochmal.",
+    "unreachable": "MediaAssistant erreicht den SSO-Server nicht. Einzelheiten stehen im Systemlog.",
+    "failed": "Die Anmeldung am SSO-Server ist fehlgeschlagen. Einzelheiten stehen im Systemlog.",
+    "expired": "Diese SSO-Anmeldung gilt nicht mehr, zum Beispiel weil in einem zweiten Tab eine neue begonnen wurde. Melde dich nochmal an."
   },
   "maintenance": {
     "phase_starting": "Wird gestartet …",

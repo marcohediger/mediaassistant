@@ -837,7 +837,9 @@ Set-Editor bearbeitet (`routers/processing_sets.py`).
 |---|---|
 | `login` | Login-Seite. |
 | `sso_redirect` | Weiterleitung zum OIDC-Provider. |
-| `callback` | OIDC Callback verarbeiten. |
+| `callback` | OIDC Callback: löst den Code in einer eigenen Aufgabe ein. |
+| `wait` | Warteseite fragt hier nach, ob der SSO-Server geantwortet hat. |
+| `_safe_next` | Ziel nach der Anmeldung: nur Seiten der App. |
 | `logout` | Session beenden. |
 
 ---

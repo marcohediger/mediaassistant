@@ -89,7 +89,7 @@ MediaAssistant/
 │   │   ├── tools.py            # Register "Werkzeuge": Tag-Aufräumen, Schreibweisen, leere Tags
 │   │   ├── archive.py          # Werkzeug "Alte Ablage aufräumen" (/tools/ablage), nur hinter dem Login
 │   │   ├── diagnostics.py      # Nur-lesende Diagnose-API (Token aus Einstellungen)
-│   │   └── auth_oidc.py
+│   │   └── auth_oidc.py        # SSO-Anmeldung: wartet nie in einem Request auf den SSO-Server (Aufgabe + Warteseite /auth/wait)
 │   ├── templates/              # Jinja2 HTML (_icons.html = SVG-Sprite, _status.html = Status-Badge)
 │   ├── static/                 # CSS, JS, Logos — css/ui.css = Design-System (siehe docs/DESIGN.md),
 │   │                           #   styleguide.html = alle Bausteine zum Anschauen
@@ -342,6 +342,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_idle_load.py` | Last im Leerlauf: Abfragepläne des Dashboards und des Immich-Abrufs (Index statt ganze Job-Tabelle), Abfragen pro Sekunde der laufenden App ohne Arbeit, Diagnose `process` und `?profile=` (nur eine gleichzeitig, ohne Parameter und Job-Namen, Token nötig); Pipeline muss leer sein; Teile wählbar | `docker exec mediaassistant-dev python /app/test_idle_load.py [Q I D]` |
 | `backend/test_immich_version.py` | Version von Immich (`immich_client.server_version`): im Status-Menü und in der Diagnose (V), ungetestete Hauptversion gelb, ohne die Pipeline anzuhalten (S), Wechsel einmal im Systemlog (L), Assets ändern mit `PATCH`, sonst `PUT` (P, Stellvertreter für ein Immich ohne den einen oder anderen Weg), echtes Immich (R); Teile wählbar | `docker exec mediaassistant-dev python /app/test_immich_version.py [V S L P R]` |
 | `backend/test_loop_watchdog.py` | Wächter der Event-Loop (`loop_watchdog.py`): blockierte Loop → Stacks aller Threads mit der blockierenden Funktion im Systemlog, Abzug eines beim Hängen beendeten Prozesses beim nächsten Start, keine Meldung bei normaler Loop; lesbar wie Live es braucht (W4: Thread der Loop zuerst, wartende Threads gezählt), zweiter Hänger während einer Meldung mit eigenem Abzug (W5), ganzer Abzug über die Diagnose mit `?detail=` (W6), eine Meldung, die auf die Datenbank wartet, ist kein Hänger (W7) | `docker exec mediaassistant-dev python /app/test_loop_watchdog.py` |
+| `backend/test_sso_login.py` | SSO-Anmeldung (`routers/auth_oidc.py`) gegen einen SSO-Server als Stellvertreter, der langsam, stumm oder nicht erreichbar ist: Warteseite statt Abbruch nach 5 s, Meldung und Systemlog, Ziel nach der Anmeldung nur innerhalb der App; eigener Port, braucht `AUTH_MODE=oidc` auf Dev nicht | `docker exec mediaassistant-dev python /app/test_sso_login.py` |
 
 ### KI für Testläufe: Modell von Live oder externe schnelle KI
 
@@ -932,6 +933,7 @@ Mantra:
 | `MA-2026-72281` (CIMG7177.JPG) und 9 weitere | Datei eines Fehler-Jobs neu eingelesen; IA-02 prüfte beim Original nur „liegt an seinem Pfad eine Datei“ — die des neuen Jobs. Neuer Job wurde Duplikat seiner eigenen Datei, Retry des alten Jobs fand nichts | v3.8.5 |
 | `MA-2026-93489` (WP_20150129_002.jpg) | Datenbank blockiert mitten im Ersetzen in Immich: Job geparkt, aber die Operation blieb im Protokoll offen — jeder weitere Lauf und Retry scheiterte an „bereits eine Operation offen“, bis die App neu startete | v3.11.2 |
 | `MA-2026-95430` (Video, 4,7 GB) | Immich antwortet erst, wenn die Datei auf der Platte liegt; MediaAssistant gab nach 120 s auf, Immich legte sie trotzdem an, jeder Retry lief in dieselbe Grenze | v3.11.6 |
+| SSO-Anmeldung führt zurück auf die Anmeldeseite | SSO-Server auf demselben ausgelasteten NAS, Antwort nach 33 bis über 90 s; MediaAssistant gab nach 5 s auf (Standard von httpx) und sagte nichts | v3.11.8 |
 | `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.

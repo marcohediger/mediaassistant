@@ -7,6 +7,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% if refresh_url %}<meta http-equiv="refresh" content="1; url={{ refresh_url }}">{% endif %}
     <title>{{ L.title | default('Anmeldung') }} – MediaAssistant</title>
     <link rel="icon" type="image/svg+xml" href="/static/img/logo_icon.svg?v=3">
     <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}">
@@ -30,9 +31,12 @@
         </div>
         <div class="ui-card lg-card">
             <span class="ui-icon-tile ui-icon-tile-lg lg-icon">
-                <svg class="ui-i" width="22" height="22" aria-hidden="true" focusable="false"><use href="#ui-i-lock"/></svg>
+                <svg class="ui-i{{ ' ui-spin' if refresh_url }}" width="22" height="22" aria-hidden="true" focusable="false"><use href="#ui-i-{{ 'loader' if refresh_url else 'lock' }}"/></svg>
             </span>
             <h1 class="lg-title">{{ L.title | default('Anmeldung') }}</h1>
+            {% if refresh_url %}
+            <p class="lg-text" role="status">{{ L.waiting | default('Warte auf die Antwort des SSO-Servers. Das kann bis zu drei Minuten dauern, wenn er ausgelastet ist. Lass dieses Fenster offen.') }}</p>
+            {% else %}
             <p class="lg-text">{{ L.text | default('Melde dich mit deinem SSO-Konto an, um auf MediaAssistant zuzugreifen.') }}</p>
 
             {% if logged_out %}
@@ -45,14 +49,15 @@
             {% if error %}
             <div class="ui-alert ui-alert-sm is-error lg-alert" role="alert">
                 <svg class="ui-i" width="16" height="16" aria-hidden="true" focusable="false"><use href="#ui-i-alert-circle"/></svg>
-                <div class="ui-alert-body"><p class="ui-alert-text">{{ t.login.denied if error == 'denied' else error }}</p></div>
+                <div class="ui-alert-body"><p class="ui-alert-text">{{ L[error] }}</p></div>
             </div>
             {% endif %}
 
-            <a href="/auth/sso?next={{ next_url | default('/') }}" class="ui-btn ui-btn-primary ui-btn-lg ui-btn-block lg-btn">
+            <a href="/auth/sso?next={{ next_url | default('/') | urlencode }}" class="ui-btn ui-btn-primary ui-btn-lg ui-btn-block lg-btn">
                 <svg class="ui-i" width="18" height="18" aria-hidden="true" focusable="false"><use href="#ui-i-key"/></svg>
                 {{ L.button | default('Mit SSO anmelden') }}
             </a>
+            {% endif %}
         </div>
         <p class="lg-foot">MediaAssistant v{{ version }}</p>
     </main>

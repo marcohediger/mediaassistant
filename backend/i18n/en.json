@@ -1277,7 +1277,12 @@
     "text": "Sign in with your SSO account to access MediaAssistant.",
     "logged_out": "You have been signed out.",
     "button": "Sign in with SSO",
-    "denied": "Access denied. Your account is not authorised."
+    "denied": "Access denied. Your account is not authorised.",
+    "waiting": "Waiting for the SSO server to answer. This can take up to three minutes when it is busy. Keep this window open.",
+    "timeout": "The SSO server did not answer in time. It is probably busy. Try again later.",
+    "unreachable": "MediaAssistant cannot reach the SSO server. See the system log for details.",
+    "failed": "Signing in at the SSO server failed. See the system log for details.",
+    "expired": "This SSO sign-in is no longer valid, for example because a new one was started in a second tab. Sign in again."
   },
   "maintenance": {
     "phase_starting": "Starting …",

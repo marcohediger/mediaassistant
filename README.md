@@ -439,6 +439,10 @@ environment:
 
 Set `AUTH_MODE=disabled` (default) for no authentication.
 
+If the provider is slow, the browser shows a waiting page for up to three
+minutes. If signing in fails, the login page names the reason and the system
+log has the details.
+
 ## Environment Variables
 
 Settings are imported into the database on first start. After that, use the web interface.
