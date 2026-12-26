@@ -1,5 +1,50 @@
 # Changelog
 
+## v3.11.9 — 2026-12-26
+
+### Fix: „Schreibweisen zusammenführen“ hielt normale Wörter für Orte
+
+Auf Live trug ein Bild neben seinem richtigen Ort noch einen zweiten, falschen.
+Die KI hatte das Wort „Stadt“ als normales Tag vergeben. Das Werkzeug fand im
+Ortsbaum einen Ortsteil, der gleich heisst, und verschob das Tag dorthin. Der
+Vorschlag war angehakt, weil nur ein Ort so hiess. In demselben Lauf wurde aus
+„Wald“ bei 4595 Bildern „03 Orte/Schweiz/Wald“, insgesamt waren es rund 6400
+falsche Zuordnungen.
+
+- **Pro Bild statt nach dem Namen:** In einen Ort wandern nur noch die Bilder,
+  die dort aufgenommen wurden, so wie es die Koordinaten im Job sagen. Bilder von
+  anderswo, ohne Koordinaten oder ohne Job behalten das normale Tag.
+- **Mehrere Orte gleichen Namens:** Jedes Bild kommt an den, an dem es
+  aufgenommen wurde. Bisher blieb so ein Vorschlag auf ✕.
+- **Das normale Tag** wird erst gelöscht, wenn es kein Bild mehr trägt.
+- **Sidecars:** Eine Datei verliert den flachen Ortsnamen nur, wenn derselbe Ort
+  (oder ein genauerer) schon in ihrem Ortsbaum steht.
+
+### Neu: Falsche Orte korrigieren
+
+Neues Werkzeug für Bilder, die der Fehler schon getroffen hat. Es vergleicht die
+Orts-Tags in Immich mit dem Aufnahmeort im Job, nimmt den falschen Ort weg und
+setzt das Wort wieder als normales Tag. Der richtige Ort bleibt.
+
+- **Vorschau:** eine Zeile pro Ort und Grund, mit Anzahl und Beispielen. Angehakt
+  ist, was die Koordinaten belegen. Bilder ohne Koordinaten sind nur angehakt,
+  wenn das Wort sonst überwiegend ein normales Wort ist. Bilder ohne Job nie.
+- **Heisst der richtige Ort selbst so** (die Stadt Bern bei einem Bild aus dem
+  Kanton Bern), wird nur der falsche Ort entfernt.
+- **Sicher bei einem Abbruch:** Zuerst kommt das Wort zurück, dann geht der Ort,
+  je 50 Bilder. Die nächste Suche findet den Rest.
+- **Nachkontrolle:** Immich verliert manchmal eine Zuordnung, wenn zwei kurz
+  nacheinander kommen. Das Werkzeug schaut nach, bis alle stimmen, höchstens
+  zehnmal, und meldet, wenn es nicht gelingt.
+- Geändert werden nur Tags in Immich, keine Dateien und keine Jobs. Sidecars in
+  einer lokalen Ablage, in die der alte Lauf einen falschen Ort geschrieben hat,
+  korrigiert das Werkzeug nicht. Auf Live hatte er keine geändert.
+
+Getestet: `test_tag_merge.py` Teil P mit den Fällen von Live (vor der Korrektur
+bestanden 9 von 19 Prüfungen, jetzt alle), das neue `test_place_tags.py` (36
+Prüfungen gegen echtes Immich, samt Abbruch und verspäteter Antwort) und E2E
+**US-46** mit echten Fotos durch die Pipeline.
+
 ## v3.11.8 — 2026-12-25
 
 ### Fix: SSO-Anmeldung kam nicht weiter, wenn der SSO-Server langsam ist

@@ -59,6 +59,7 @@ MediaAssistant/
 │   ├── user_actions.py         # Knöpfe mit längerer Arbeit: im Hintergrund, eine Aktion nach der anderen, /api/actions, Liste „In Bearbeitung“
 │   ├── storage.py              # Laufwerke der Sets (Eingänge, Basis-Pfade): Markierung .mediaassistant, Prüfung
 │   ├── archive_check.py        # Alte Ablage unter /archive: SHA-1 lesen, Immich fragen, löschen was Immich hat (über fileops)
+│   ├── place_tags.py           # Aufnahmeort eines Bilds aus seinen Jobs; Werkzeug „Falsche Orte korrigieren“ (Vorschau, Reparatur in Immich)
 │   ├── tag_spelling.py         # Schreibweisen: Gruppen, Umlaut-Fälle, kaputte Zeichen, Übersetzung in die Sprache der Inhalte (KI)
 │   ├── content_language.py     # Sprache der Inhalte (en, de-CH): Gruppen-Namen, Prompt-Platzhalter, Geocoding-Sprache, ß → ss
 │   ├── folder_path.py          # Ordnerstruktur → Tags/Alben je nach Set-Optionen
@@ -332,7 +333,8 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_executor.py` | Ausführung nach Abhängigkeiten: Register als einzige Quelle, IA-03 als Seiten-Task, Betriebsmittel-Grenzen, Stopp-Regeln | `docker exec mediaassistant-dev python /app/test_executor.py` |
 | `backend/test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich: geteiltes Asset bei Keep, Übertragung, Review-Fälle, Altbestand ohne Hash (D12), Gruppen-Art nur aus den Duplikat-Beziehungen + „Automatisch bereinigen" (D13), ganze Gruppe löschen samt Wiederaufnahme (D14); Teile wählbar | `docker exec mediaassistant-dev python /app/test_immich_dedup.py [D6 … D14]` |
 | `backend/test_ia04_convert.py` | IA-04 ohne ImageMagick: GIF (erstes Bild) und HEIC-Ausweichweg über Pillow, mit fehlschlagendem `heif-convert` im `PATH` | `docker exec mediaassistant-dev python /app/test_ia04_convert.py` |
-| `backend/test_tag_merge.py` | Werkzeuge „Schreibweisen zusammenführen" (`tag_spelling.py`) und „Leere Tags löschen" gegen echtes Immich und die echte KI: gleiche Buchstaben, Umlaut-Fälle (Bar/Bär getrennt, Gluhwein/Glühwein zusammen), Reparatur aus Beschreibung und durch die KI, Übersetzung in die Sprache der Inhalte, Richtung (→ ✕ ←) und gemerkte Ausnahmen, Umlaut-Ziel nach Anzahl Bilder (Krane/Kräne), Nachkontrolle in Immich, leere Tags samt Altersgrenze und Nachzählen, Sprache der Inhalte (L: ss-Regeln, Deutsch → Englisch), flache Ortsnamen in den Ortsbaum (P: Immich und Sidecars, genauerer Ort bleibt), Löschen eines schon gelöschten Tags (D: Immich 3 antwortet 400, verspätete Antwort beim Zusammenführen); Teile wählbar | `docker exec mediaassistant-dev python /app/test_tag_merge.py [K S A R E L P D]` |
+| `backend/test_tag_merge.py` | Werkzeuge „Schreibweisen zusammenführen" (`tag_spelling.py`) und „Leere Tags löschen" gegen echtes Immich und die echte KI: gleiche Buchstaben, Umlaut-Fälle (Bar/Bär getrennt, Gluhwein/Glühwein zusammen), Reparatur aus Beschreibung und durch die KI, Übersetzung in die Sprache der Inhalte, Richtung (→ ✕ ←) und gemerkte Ausnahmen, Umlaut-Ziel nach Anzahl Bilder (Krane/Kräne), Nachkontrolle in Immich, leere Tags samt Altersgrenze und Nachzählen, Sprache der Inhalte (L: ss-Regeln, Deutsch → Englisch), flache Ortsnamen in den Ortsbaum (P: pro Bild nach dem Ort im Job, ein Wort wie „Wald“ bleibt ein Wort, Immich und Sidecars), Löschen eines schon gelöschten Tags (D: Immich 3 antwortet 400, verspätete Antwort beim Zusammenführen); Teile wählbar | `docker exec mediaassistant-dev python /app/test_tag_merge.py [K S A R E L P D]` |
+| `backend/test_place_tags.py` | Werkzeug „Falsche Orte korrigieren“ (`place_tags.py`) gegen echtes Immich, über die Routen der Seite: Regeln (K), Vorschau mit Grund und Häkchen (V), Korrigieren samt neuem Einlesen der Sidecar (A), Abbruch, verspätete Antwort und Ablehnungen (X) | `docker exec mediaassistant-dev python /app/test_place_tags.py [K V A X]` |
 | `backend/test_content_language.py` | Sprache der Inhalte (`content_language.py`): Sprachtabelle, Prompt-Platzhalter, Fingerabdrücke (Standardsprache ändert nichts), Namen der Gruppen und Ordner, Geocoding gegen echtes Nominatim; Teile wählbar | `docker exec mediaassistant-dev python /app/test_content_language.py [T P F G O]` |
 | `backend/test_ai_key.py` | KI-Backends über die OpenAI-Schnittstelle: Ausfallsicherung (Teil F: Wechsel, beiseitegestellt, Rückkehr, kein Wechsel bei 400, beide aus), Modelle prüfen (Teil C: Testbild mit Zahl, Nachdenken abschalten, nur auf Knopfdruck, beim Speichern) und API-Key (Teil K): Modellliste (eingetippter, falscher, gespeicherter Key), Liste der Backends, Dienst-Prüfung der Auto-Pause schicken den Key; Backend im Container, das nur auf seinen Key antwortet; beide Backends werden für den Lauf umgestellt und exakt zurückgesetzt, die Pipeline pausiert | `docker exec mediaassistant-dev python /app/test_ai_key.py [K C F]` |
 | `backend/test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung (`maintenance_results`, #57) über die Diagnose-API: begrenzte Listen, Vorschau „Schreibweisen zusammenführen“ über `?task=`, „Verwaiste aufräumen“ mit Grund und `?status=orphan&since=`, nach einem Neustart der App noch da, Zugriff nur mit Token; zu Unrecht Verwaiste (W: leeres Ziel mit Asset, von MA gesperrt, Zurückholen); Teile wählbar | `docker exec mediaassistant-dev python /app/test_maintenance_results.py [B T O R A W]` |
@@ -438,7 +440,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-26 / US-27: Laufwerk fehlt** | Basis-Pfad bzw. Eingang nicht eingebunden (leerer Einhängepunkt) → Pipeline pausiert mit Ordner, Job wartet, nichts auf die falsche Platte → Laufwerk zurück → Health-Watcher setzt fort → Job fertig, Ordner markiert |
 | **US-28: Auswahl löschen** | Job-Liste, Auswahl bzw. „Alle Treffer“ über die API der App → fertiger Job gelöscht, Datei im Papierkorb des Sets; Job in Verarbeitung, schon gelöschter und Job auf fehlendem Laufwerk unberührt (Pipeline pausiert); Job-Seite lehnt Löschen auf fehlendem Laufwerk ab; geänderte Trefferzahl → 409 |
 | **US-30: Sprache der Inhalte** | Foto aus Gießen mit Deutsch (Schweiz): Ort „Giessen“, nirgends ß; umgestellt auf Englisch, Foto aus Bern: englische Gruppen, Orte, Satz und KI-Tags; der deutsche Job bleibt, gilt als veraltet und steht bei „Tags in Gruppen umstellen“ (echte KI, echtes Nominatim) |
-| **US-33: Ortsname in den Ortsbaum** | Pipeline-Foto mit flachem Ortsnamen → „Schreibweisen zusammenführen“ → das Bild trägt den Ast, das flache Tag ist weg |
+| **US-33: Ortsname in den Ortsbaum** | Pipeline-Foto, das den Namen seines Orts auch flach trägt → „Schreibweisen zusammenführen“ → das Bild trägt den Ast, das flache Tag ist weg |
 | **US-34: Verwaiste zurückholen** | Echter Upload, Zustand von Live nachgestellt (Ziel leer, automatisch verwaist) → „Verwaiste aufräumen“ → Job wieder `done`, Ziel nachgetragen |
 | **US-35: Kaputte Tags ohne Lösung** | Eines von Hand berichtigt (→), beim anderen die Bilder neu getaggt (↻): Auftrag „Neu ausführen“, Tag nur beim Bild mit Job entfernt, IA-05 neu |
 | **US-36: Duplikat-Gruppe ganz löschen** | Drei gleiche Dateien → „Alle löschen“ → gewachsene Gruppe abgelehnt, sonst alle Jobs `deleted`, Bild im Papierkorb von Immich, Kopien im Papierkorb des Sets, Gruppe weg von der Seite |
@@ -451,6 +453,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-43: Alte Ablage** | Zwei Bilder durch die Pipeline nach Immich (Sidecar- und direkter Modus), ihre Originale und ein nie eingelesenes in `/archive` → Prüfen: nur das Original aus dem Sidecar-Modus ist in Immich → Löschen: es ist weg, die anderen bleiben, das Bild in Immich unverändert |
 | **US-44: Angaben auf der Duplikat-Seite** | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → das zweite ist ähnliches Duplikat → die Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate und Ordner |
 | **US-45: Antwort von Immich zu spät** | Behaltenes Duplikat ersetzt ein Bild, Immich antwortet erst nach dem Schreiben, MediaAssistant gibt auf → Job auf Fehler, das Bild liegt trotzdem in Immich → Retry: an der Prüfsumme erkannt, gehört dem Job, das alte im Papierkorb; neues Bild: MediaAssistant wartet, Job fertig, einmal übertragen |
+| **US-46: Ein Wort, das auch ein Ort ist** | Zwei Fotos durch die Pipeline: eines mit KI-Tag „Wald“ von anderswo, eines aus dem Ort dieses Namens → „Schreibweisen zusammenführen“ lässt dem ersten sein Wort; der Zustand von 3.11.8 nachgestellt → „Falsche Orte korrigieren“ nimmt den falschen Ort weg, setzt das Wort zurück, auch nach neuem Einlesen der Sidecar |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -760,6 +763,13 @@ seiner Unterebenen („03 Orte/Schweiz“ findet „…/Schweiz/Bern“). Zwei T
 **einer** Suche (`tagIds: [a, b]`) liefern dagegen nichts, auch wenn ein Bild
 beide trägt — die Schnittmenge selbst aus zwei Listen bilden.
 
+### Ein Tag-Name sagt nicht, ob er ein Ort ist
+
+„Wald“, „Stadt“ und „Zug“ sind Schweizer Orte oder Ortsteile und normale Wörter
+der KI. Nie nach dem Namen entscheiden, sondern pro Bild nach dem Ort in seinem
+Job (`place_tags.own_places`, IA-03). Ohne Koordinaten bleibt das Wort ein Wort
+(v3.11.9: rund 6400 falsche Orte auf Live).
+
 ### Unterschiede zwischen Versionen: nach der Antwort richten
 
 Wo Immich je nach Version anders arbeitet, zuerst den neuen Weg versuchen und
@@ -934,6 +944,7 @@ Mantra:
 | `MA-2026-93489` (WP_20150129_002.jpg) | Datenbank blockiert mitten im Ersetzen in Immich: Job geparkt, aber die Operation blieb im Protokoll offen — jeder weitere Lauf und Retry scheiterte an „bereits eine Operation offen“, bis die App neu startete | v3.11.2 |
 | `MA-2026-95430` (Video, 4,7 GB) | Immich antwortet erst, wenn die Datei auf der Platte liegt; MediaAssistant gab nach 120 s auf, Immich legte sie trotzdem an, jeder Retry lief in dieselbe Grenze | v3.11.6 |
 | SSO-Anmeldung führt zurück auf die Anmeldeseite | SSO-Server auf demselben ausgelasteten NAS, Antwort nach 33 bis über 90 s; MediaAssistant gab nach 5 s auf (Standard von httpx) und sagte nichts | v3.11.8 |
+| `MA-2026-4005`, `-53750` und rund 6400 Zuordnungen | „Schreibweisen zusammenführen“ hielt ein normales Tag für einen Ort, sobald genau ein Ort gleich hiess („Wald“, „Stadt“); der Vorschlag war angehakt | v3.11.9 |
 | `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.

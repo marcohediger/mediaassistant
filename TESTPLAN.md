@@ -58,6 +58,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | `test_tag_groups.py` | Tag-Gruppen und Werkzeug „Tags in Gruppen umstellen“ gegen echtes Immich | `e1 … e7 m` |
 | `test_content_language.py` | Sprache der Inhalte: Sprachtabelle, Prompt, Fingerabdrücke, Gruppen-Namen, Geocoding | `T P F G O` |
 | `test_tag_merge.py` | Werkzeuge „Schreibweisen zusammenführen“ und „Leere Tags löschen“ gegen echtes Immich und echte KI | `K S A R E L P D` |
+| `test_place_tags.py` | Werkzeug „Falsche Orte korrigieren“ gegen echtes Immich | `K V A X` |
 | `test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung über die Diagnose-API (`?task=`, `?status=&since=`), zu Unrecht Verwaiste | `B T O R A W` |
 | `test_archive.py` | Werkzeug „Alte Ablage aufräumen“: Seite, Prüfen, Löschen, Diagnose, `fileops`-Sperre, Abbrechen | `P C D G F X` |
 | `test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich (geteiltes Asset, Übertragung, Analyse-Kopie, Altbestand, „Alle löschen“) | `D6 … D14` |
@@ -688,7 +689,8 @@ Die Werkzeuge im Register „Werkzeuge“ (`/tools`) und ihre Tests:
 | Werkzeug | Code | Test |
 |---|---|---|
 | Tag-Aufräumen (Löschen nach Muster) | `routers/tools.py` `/tools/tags/*` | **kein automatisiertes Skript** — Handarbeit (TOOL-S/R/C/P unten, Issue #44) |
-| Schreibweisen zusammenführen | `routers/tools.py` `/tools/merge/*`, `tag_spelling.py` | `test_tag_merge.py` K (Schlüssel, Reparatur-Regeln), S (Vorschau, Umlaut-Fälle durch die KI, Reparatur, Übersetzung), A (Ausführen, gemerkte Ausnahmen), R (Routen ohne Vorschau), L (Sprache der Inhalte), P (flache Ortsnamen in den Ortsbaum), D (schon gelöschtes Tag, verspätete Antwort); US-33, US-35 |
+| Schreibweisen zusammenführen | `routers/tools.py` `/tools/merge/*`, `tag_spelling.py` | `test_tag_merge.py` K (Schlüssel, Reparatur-Regeln), S (Vorschau, Umlaut-Fälle durch die KI, Reparatur, Übersetzung), A (Ausführen, gemerkte Ausnahmen), R (Routen ohne Vorschau), L (Sprache der Inhalte), P (flache Ortsnamen in den Ortsbaum, pro Bild nach dem Ort im Job), D (schon gelöschtes Tag, verspätete Antwort); US-33, US-35, US-46 |
+| Falsche Orte korrigieren | `routers/tools.py` `/tools/places/*`, `place_tags.py` | `test_place_tags.py` K (Regeln), V (Vorschau), A (Korrigieren), X (Abbruch, verspätete Antwort, Ablehnungen); US-46 |
 | Leere Tags löschen | `routers/tools.py` `/tools/empty/*`, `tag_groups_migration.empty_tags` | `test_tag_merge.py` E |
 | Tags in Gruppen umstellen | `routers/tools.py` `/tools/groups/*`, `tag_groups_migration.py` | `test_tag_groups.py` m, US-22 |
 | Papierkorb (Wiederherstellen) | `routers/history.py` `/tools/papierkorb` | `test_history_view.py` |
@@ -1306,3 +1308,4 @@ Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 | US-43 | Alte Ablage | Original eines Bilds in Immich (Sidecar-Modus, unverändert hochgeladen) erkannt und gelöscht; die anderen bleiben (direkter Modus: andere Prüfsumme) |
 | US-44 | Angaben auf der Duplikat-Seite | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate, Ordner |
 | US-45 | Immich antwortet beim Upload zu spät | Ersetzen gibt auf → Fehler, Bild trotzdem in Immich → Retry erkennt es an der Prüfsumme, gehört dem Job, altes Bild im Papierkorb; neues Bild: MediaAssistant wartet, einmal übertragen |
+| US-46 | Ein Wort, das auch ein Ort ist | „Schreibweisen zusammenführen“ lässt dem Bild von anderswo sein Wort; falscher Ort von 3.11.8 → „Falsche Orte korrigieren“ entfernt ihn und setzt das Wort zurück |

@@ -519,6 +519,15 @@ Ordner-Tags und -Alben eines Jobs: `folder_path.folder_options` /
 | `ask_ai` / `ask_ai_text` / `run_limited` | Eine Frage an die KI (JSON bzw. Text); viele Fragen so parallel wie die KI-Slots. |
 | `kept_apart` / `remember` | Gemerkte, nicht angehakte Vorschläge. |
 
+## place_tags.py — Aufnahmeort eines Bilds (Werkzeug „Falsche Orte korrigieren“)
+
+| Funktion | Beschreibung |
+|---|---|
+| `own_places` | Asset-IDs → `Own`: Orte, Namen und normale Wörter eines Bilds aus allen seinen Jobs. Ein Bild ohne Job fehlt. |
+| `Own.within` / `Own.contradicts` | Wurde das Bild in diesem Ast aufgenommen / widerspricht sein Ort dem Ast. |
+| `scan` / `repair` | Vorschau (eine Zeile pro Ast und Grund) / gewählte Zeilen ausführen: zuerst das Wort, dann der Ort, je `CHUNK` Bilder. |
+| `settle` | Nachkontrolle, wenn Immichs Warteschlangen leer sind: gesetzte und entfernte Zuordnungen (auch für `_places_apply`). |
+
 ## content_language.py — Sprache der Inhalte
 
 | Funktion | Beschreibung |
@@ -691,7 +700,7 @@ Jeder Step hat: `async execute(job, session) -> dict`
 
 > Alle Tag-Werkzeuge teilen sich den Fortschritts-Slot aus `routers/api.py`
 > (`_cleanup_progress`) mit den Wartungen und unterscheiden sich über den
-> Task-Namen `sidecar_tags`, `tag_merge`, `tag_empty` bzw. `tag_groups`.
+> Task-Namen `sidecar_tags`, `tag_merge`, `tag_places`, `tag_empty` bzw. `tag_groups`.
 > Deshalb läuft immer nur einer.
 
 | Funktion | Beschreibung |
@@ -699,6 +708,7 @@ Jeder Step hat: `async execute(job, session) -> dict`
 | `tools_page` | HTML-Seite des Registers. |
 | `scan_sidecar_tags` / `remove_sidecar_tags` | Suchen und Entfernen nach Muster (`/tools/tags/*`). |
 | `scan_merge` / `apply_merge` | Suchen und Ausführen des Zusammenführens (`/tools/merge/*`; Logik in `tag_spelling.py`). |
+| `scan_places` / `apply_places` | Falsche Orte korrigieren (`/tools/places/*`; Logik in `place_tags.py`). |
 | `scan_empty_tags` / `apply_empty_tags` | Leere Tags löschen (`/tools/empty/*`). |
 | `scan_tag_groups` / `apply_tag_groups` | Tags in Gruppen umstellen (`/tools/groups/*`, `tag_groups_migration.py`). |
 | `cancel_sidecar_tags` | Setzt das Abbruch-Flag; jede Schleife prüft es. |
@@ -716,7 +726,8 @@ Jeder Step hat: `async execute(job, session) -> dict`
 | Funktion | Signatur | Beschreibung |
 |---|---|---|
 | `_scan_merge` | `async (with_sidecars, with_immich, use_ai, translate, …)` | Vorschau über **beide** Quellen. Die Namensmenge ist die Vereinigung aus Sidecar-Schlagwörtern und Immich-Tags; Gruppen aus `tag_spelling.Grouping`. |
-| `_merge_apply` | `async (chosen, fixes=None, retag=None, …)` | Führt die angehakten Vorschläge der Vorschau aus. Sidecars zuerst, Immich danach, dann Nachkontrolle (`_settle_merge`). |
+| `_merge_apply` | `async (chosen, fixes=None, retag=None, …)` | Führt die angehakten Vorschläge der Vorschau aus. Sidecars zuerst, Immich danach, dann Nachkontrolle (`_settle_merge`), zuletzt die Orte. |
+| `_places_apply` | `async (places, ids, joined)` | Flache Ortsnamen in den Ortsbaum: nur die Bilder, die dort aufgenommen wurden (`place_tags.own_places`), tiefste Äste zuerst. |
 
 > **exiftool-Reihenfolge beim Ersetzen:** `-Subject-=alt … -Subject-=neu
 > -Subject+=neu`. Das Entfernen des Gewinners **vor** dem Hinzufügen

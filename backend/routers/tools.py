@@ -18,7 +18,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 import content_language
+import place_tags
 import tag_spelling as ts
+from place_tags import is_place_path as _is_place_path
 from sets import library_roots
 from config import config_manager
 from system_logger import log_info, log_warning
@@ -31,14 +33,6 @@ router = APIRouter(prefix="/tools")
 SCAN_TIMEOUT_S = 1800
 REMOVE_CHUNK = 200
 MAX_SAMPLE = 25
-# The places root of every language ("03 Orte", "03 Places"): a flat tag that
-# names a node below one of them goes into that node (_scan_merge).
-PLACE_ROOTS = tuple(dict.fromkeys(lang.roots[2] for lang in content_language.LANGUAGES.values()))
-
-
-def _is_place_path(value: str) -> bool:
-    return value.startswith(tuple(f"{root}/" for root in PLACE_ROOTS))
-
 # The result of the last preview. Removal works on exactly this set — never on
 # a fresh scan — so what gets deleted is what was shown, even if the pattern
 # field changed in the meantime or the library moved on.
@@ -616,11 +610,10 @@ async def _scan_merge(with_sidecars: bool, with_immich: bool, use_ai: bool, tran
             try:
                 all_tags = await list_tags()
                 parents = {t.get("parentId") for t in all_tags if t.get("parentId")}
-                place_roots = tuple(f"{root}/" for root in PLACE_ROOTS)
                 for t in all_tags:
                     if not t.get("parentId") and t.get("id") not in parents:
                         immich_tags[_tag_value(t)] = t
-                    if _tag_value(t).startswith(place_roots):
+                    if _is_place_path(_tag_value(t)):
                         place_nodes.setdefault(_tag_value(t).rsplit("/", 1)[-1].casefold(), []).append(t)
             except Exception as e:
                 immich_error = f"{type(e).__name__}: {e}"
@@ -719,30 +712,37 @@ async def _scan_merge(with_sidecars: bool, with_immich: bool, use_ai: bool, tran
                 add(name, lang.fix(name), "swiss", True)
 
         # A flat tag that names a place of the places tree goes into its node
-        # ("Schweiz" -> "03 Orte/Schweiz"): the photos that have the place in
-        # the tree already only lose the flat tag, the others get the node.
-        # Flat place names came from files of the time before tag groups and
-        # from the AI (live: 2632 photos with a flat "Schweiz"). Ticked only
-        # when one node bears the name; with several, the one with the most
-        # photos is proposed and the others named.
+        # ("Schweiz" -> "03 Orte/Schweiz") — for the photos taken there, one
+        # proposal per node. The name alone does not say so: "Wald" and
+        # "Stadt" are places and everyday words (place_tags.py), so the place
+        # the photo's own job found from the coordinates decides. A photo
+        # taken elsewhere, without coordinates or without a job keeps the
+        # flat tag. Flat place names came from files of the time before tag
+        # groups and from the AI (live: 2632 photos with a flat "Schweiz").
         if place_nodes:
             _cleanup_phase("merge_places")
-            candidates = [(c[0]["name"], lang.fix(c[0]["name"])) for c in grouping.clusters
+            candidates = [(c, lang.fix(c[0]["name"])) for c in grouping.clusters
                           if not ts.is_damaged(c[0]["name"]) and lang.fix(c[0]["name"]).casefold() in place_nodes]
             progress(0, len(candidates))
-            for done, (winner, name) in enumerate(candidates, 1):
+            for done, (cluster, name) in enumerate(candidates, 1):
                 if _cancelled():
                     break
-                nodes = place_nodes[name.casefold()]
-                sizes = {t["id"]: await count_tag_assets(t["id"]) for t in nodes} if len(nodes) > 1 else {}
-                node = max(nodes, key=lambda t: sizes.get(t["id"], 0))
-                flat_ids = members.get(winner, {}).get("id")
-                flat = set(await list_tag_assets(flat_ids)) if flat_ids else set()
-                placed = set(await list_tag_assets(node["id"])) if flat else set()
-                place_targets[_tag_value(node)] = len(placed) or await count_tag_assets(node["id"])
-                add(name, _tag_value(node), "place", len(nodes) == 1,
-                    with_place=len(flat & placed), without_place=len(flat - placed),
-                    others=[_tag_value(t) for t in nodes if t is not node][:5])
+                # With the other spellings of the name: they go into it first.
+                flat: set = set()
+                for m in cluster:
+                    flat |= set(await list_tag_assets(m["id"])) if m.get("id") else set()
+                nodes = {_tag_value(t): t for t in place_nodes[name.casefold()]}
+                here = _by_place(flat, nodes, await place_tags.own_places(flat))
+                files = {f for m in cluster for f in sidecar_files.get(m["name"], [])}
+                stay = len(flat) - sum(len(photos) for photos in here.values())
+                for value in sorted(nodes, key=_deepest_first):
+                    photos = here[value]
+                    if not photos and not _sidecars_in_place(files, value, sidecar_places):
+                        continue
+                    placed = set(await list_tag_assets(nodes[value]["id"])) if photos else set()
+                    place_targets[value] = len(placed) or await count_tag_assets(nodes[value]["id"])
+                    add(name, value, "place", True, with_place=len(photos & placed),
+                        without_place=len(photos - placed), stay=stay)
                 progress(done, len(candidates))
 
         orphans = [o["name"] for o in grouping.orphans]
@@ -923,10 +923,30 @@ async def _scan_merge(with_sidecars: bool, with_immich: bool, use_ai: bool, tran
         await _cleanup_finish(error=f"{type(e).__name__}: {e}")
 
 
-def _merge_targets(items: list[dict], chosen: set[int]) -> dict[str, list[str]]:
+def _deepest_first(node: str) -> tuple:
+    return -node.count("/"), node
+
+
+def _by_place(photos: set, nodes, own: dict) -> dict[str, set]:
+    """node -> the photos taken there, each at the deepest of `nodes`."""
+    left, out = set(photos), {}
+    for node in sorted(nodes, key=_deepest_first):
+        out[node] = {a for a in left if a in own and own[a].within(node)}
+        left -= out[node]
+    return out
+
+
+def _sidecars_in_place(files, node: str, sidecar_places: dict) -> list[str]:
+    """The sidecars that have this place, or a more exact one, in their tree."""
+    return [f for f in files if any(p == node or p.startswith(node + "/") for p in sidecar_places.get(f, []))]
+
+
+def _merge_targets(items: list[dict], chosen: set[int]) -> tuple[dict[str, list[str]], callable]:
     """target -> names merged into it, following ticked proposals to the end
-    ("BAR" → "Bar" → "Bär" goes straight to "Bär")."""
-    into = {it["name"]: it["into"] for it in items if it["id"] in chosen}
+    ("BAR" → "Bar" → "Bär" goes straight to "Bär"), and the function that
+    names where a name ends up. Places are no part of it: only some photos
+    of a flat name go into a node (_places_apply)."""
+    into = {it["name"]: it["into"] for it in items if it["id"] in chosen and it["kind"] != "place"}
 
     def final(name):
         seen = set()
@@ -939,7 +959,7 @@ def _merge_targets(items: list[dict], chosen: set[int]) -> dict[str, list[str]]:
         target = final(name)
         if target != name:
             targets.setdefault(target, []).append(name)
-    return targets
+    return targets, final
 
 
 SETTLE_ROUNDS = 3
@@ -1019,10 +1039,12 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
                           {(it["name"], it["into"]) for it in items if it["id"] in chosen})
         items = [{**it, "name": it["into"], "into": it["name"]} if it["id"] in (swapped or set()) else it
                  for it in items]
-        targets = _merge_targets(items, chosen)
-        # Places last and the deeper ones first: a photo that got "…/Schweiz/Bern"
-        # counts as having "…/Schweiz" and does not get that node as well.
-        targets = dict(sorted(targets.items(), key=lambda kv: kv[0].count("/") * -1 if _is_place_path(kv[0]) else 1))
+        targets, final = _merge_targets(items, chosen)
+        # The places come after the spellings and the deeper ones first: a
+        # photo that got "…/Schweiz/Bern" counts as having "…/Schweiz" and
+        # does not get that node as well.
+        places = sorted(((it["into"], final(it["name"])) for it in items
+                         if it["id"] in chosen and it["kind"] == "place"), key=lambda p: _deepest_first(p[0]))
         files_changed, files_failed = 0, 0
         merged, moved, failed, last_error = 0, 0, 0, ""
         failed_names: list[str] = []
@@ -1036,6 +1058,14 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
                                 if f and not _is_part_file(f)})
                 if files:
                     plans.append((winner, losers, files))
+            # A sidecar that has the place in its tree loses the flat name; one
+            # without keeps it — nothing in the file says that it is a place.
+            for node, flat in places:
+                names = [flat, *targets.get(flat, [])]
+                files = sorted(_sidecars_in_place({f for n in names for f in sidecar_files.get(n, [])
+                                                   if f and not _is_part_file(f)}, node, sidecar_places))
+                if files:
+                    plans.append((node, names, files))
             _cleanup_progress["total"] = max(sum(len(p[2]) for p in plans), 1)
             _cleanup_progress["current"] = 0
             done = 0
@@ -1056,28 +1086,11 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
                     by_fields.setdefault(tuple(fields), []).append(f)
                 for fields, subset in by_fields.items():
                     if _is_place_path(winner):
-                        # A path belongs in the tree fields only; a file without
-                        # one keeps its flat place name rather than lose it. A
-                        # file with the place in its tree already — or a more
-                        # exact one below it — only loses the flat name.
-                        tree = [fld for fld in fields if fld in ("TagsList", "HierarchicalSubject")]
-                        if not tree:
-                            continue
                         args = [f"-{fld}-={n}" for fld in fields for n in losers]
-                        placed = [f for f in subset if any(p == winner or p.startswith(winner + "/")
-                                                           for p in sidecar_places.get(f, []))]
-                        for group, add_path in ((placed, False), ([f for f in subset if f not in placed], True)):
-                            if not group:
-                                continue
-                            extra = []
-                            for fld in tree if add_path else ():
-                                value = winner if fld == "TagsList" else winner.replace("/", "|")
-                                extra += [f"-{fld}-={value}", f"-{fld}+={value}"]
-                            ok, bad = await _rewrite_sidecars(group, args + extra, "tools:tag_merge",
-                                                              progress_offset=done)
-                            done += len(group)
-                            ok_group += ok
-                            bad_group += bad
+                        ok, bad = await _rewrite_sidecars(subset, args, "tools:tag_merge", progress_offset=done)
+                        done += len(subset)
+                        ok_group += ok
+                        bad_group += bad
                         continue
                     # Removing the winner before adding it keeps files that already
                     # carry both spellings from ending up with it twice.
@@ -1095,16 +1108,14 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
         if do_immich:
             _cleanup_progress["total"] = len(targets)
             _cleanup_progress["current"] = 0
-            # Photos this run put into a place node: Immich's index lags ~2 s
-            # behind a tag write, so a parent node would not list them yet.
-            put_in_place: dict[str, set] = {}
+            # Photos a flat name got in this run: Immich's index lags ~2 s
+            # behind a tag write, so the tag would not list them yet.
+            joined: dict[str, set] = {}
             for i, (winner, losers) in enumerate(targets.items(), 1):
                 if _cancelled():
                     break
                 _cleanup_phase("merging_immich", name=winner)
                 winner_id = ids.get(winner)
-                # A place node lists the photos of its whole branch (measured).
-                placed = None
                 for name in losers:
                     loser_id = ids.get(name)
                     if not loser_id:
@@ -1117,25 +1128,14 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
                             winner_id = (await _retry_once(f'„{winner}“ anlegen',
                                                            lambda: ensure_tag_path(winner)))["id"]
                             ids[winner] = winner_id
-                        to_tag = found
-                        if _is_place_path(winner) and winner_id:
-                            if placed is None:
-                                placed = set(await _retry_once(f'„{winner}“ lesen', lambda: list_tag_assets(winner_id)))
-                                for node, photos in put_in_place.items():
-                                    if node.startswith(winner + "/"):
-                                        placed |= photos
-                            to_tag = [a for a in found if a not in placed]
-                            placed |= set(to_tag)
-                            put_in_place.setdefault(winner, set()).update(to_tag)
                         await log_info("tools", f'Schreibweise „{name}“ wird in „{winner}“ zusammengeführt',
-                                       f"{len(to_tag)} Zuordnungen umhängen ({len(found) - len(to_tag)} haben den Ort "
-                                       f"schon), dann Tag-ID {loser_id} löschen" if to_tag is not found else
                                        f"{len(found)} Zuordnungen umhängen, dann Tag-ID {loser_id} löschen")
-                        for start in range(0, len(to_tag), REMOVE_CHUNK):
-                            chunk = to_tag[start:start + REMOVE_CHUNK]
+                        for start in range(0, len(found), REMOVE_CHUNK):
+                            chunk = found[start:start + REMOVE_CHUNK]
                             await _retry_once(f'„{name}“ umhängen',
                                               lambda c=chunk: tag_assets(winner_id, c))
                         moved += len(found)
+                        joined.setdefault(winner, set()).update(found)
                         await _retry_once(f'„{name}“ löschen', lambda: delete_tag(loser_id))
                         merged += 1
                         moves.append((winner, name, found))
@@ -1158,6 +1158,14 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
                 except Exception as e:
                     last_error = _reason(e)
                     await log_warning("tools", "Schreibweisen: Nachkontrolle in Immich fehlgeschlagen", last_error)
+            if places and not _cancelled():
+                put = await _places_apply(places, ids, joined)
+                merged += put["merged"]
+                moved += put["moved"]
+                failed += put["failed"]
+                failed_names += put["failed_names"]
+                last_error = put["error"] or last_error
+                repaired += put["repaired"]
 
         retagged = {}
         if retag and not _cancelled():
@@ -1186,6 +1194,93 @@ async def _merge_apply(chosen: set[int], fixes: dict | None = None, retag: list 
             + (f", letzter Fehler: {last_error}" if last_error else ""))
     except Exception as e:
         await _cleanup_finish(error=f"{type(e).__name__}: {e}")
+
+
+async def _places_apply(places: list[tuple[str, str]], ids: dict, joined: dict) -> dict:
+    """Carry out the ticked places in Immich, the deeper nodes first.
+    `places`: (node, flat name). Only the photos taken in the node leave the
+    flat name (place_tags.py): they get the node unless they have it — or a
+    more exact one — and lose the flat tag; the tag goes only when none of
+    its photos is left. `joined`: photos a flat name got just now."""
+    from routers.api import _cleanup_progress, _cleanup_phase
+    from immich_client import ensure_tag_path, list_tag_assets, tag_assets, untag_assets, delete_tag
+    out = {"merged": 0, "moved": 0, "failed": 0, "failed_names": [], "error": "", "repaired": []}
+    held: dict[str, set] = {}       # flat name -> its photos
+    leaving: dict[str, set] = {}    # flat name -> those taken in one of the nodes
+    put_in_place: dict[str, set] = {}  # node -> photos this run put there
+    broken: set[str] = set()
+    gone: set[str] = set()
+
+    async def fail(name, exc):
+        out["failed"] += 1
+        out["error"] = _reason(exc)
+        out["failed_names"].append(name)
+        broken.add(name)
+        await log_warning("tools", f"Ortsname „{name}“ nicht in den Ortsbaum übernommen", out["error"])
+
+    for i, (node, name) in enumerate(places, 1):
+        _cleanup_progress["current"], _cleanup_progress["total"] = i - 1, len(places)
+        if _cancelled():
+            break
+        if name in broken or not ids.get(name):
+            continue
+        _cleanup_phase("merging_immich", name=node)
+        try:
+            if name not in held:
+                held[name] = set(await _retry_once(f"„{name}“ lesen", lambda: list_tag_assets(ids[name]))) \
+                    | joined.get(name, set())
+                leaving[name] = set()
+            rest = held[name] - leaving[name]
+            here = _by_place(rest, [node], await place_tags.own_places(rest))[node]
+            if not here:
+                continue
+            node_id = (await _retry_once(f"„{node}“ anlegen", lambda: ensure_tag_path(node)))["id"]
+            # A place node lists the photos of its whole branch (measured).
+            placed = set(await _retry_once(f"„{node}“ lesen", lambda: list_tag_assets(node_id)))
+            for other, photos in put_in_place.items():
+                if other.startswith(node + "/"):
+                    placed |= photos
+            to_tag = sorted(here - placed)
+            await log_info("tools", f"Ortsname „{name}“ wird in „{node}“ übernommen",
+                           f"{len(here)} Bilder dort aufgenommen: {len(to_tag)} bekommen den Ort, "
+                           f"{len(here) - len(to_tag)} haben ihn schon; {len(rest) - len(here)} behalten „{name}“")
+            for start in range(0, len(to_tag), place_tags.CHUNK):
+                await _retry_once(f"„{node}“ setzen",
+                                  lambda c=to_tag[start:start + place_tags.CHUNK]: tag_assets(node_id, c))
+            put_in_place.setdefault(node, set()).update(to_tag)
+            leaving[name] |= here
+        except Exception as e:
+            await fail(name, e)
+    for name, photos in leaving.items():
+        if name in broken or not photos:
+            continue
+        try:
+            if held[name] == photos:
+                await _retry_once(f"„{name}“ löschen", lambda: delete_tag(ids[name]))
+                gone.add(name)
+            else:
+                going = sorted(photos)
+                for start in range(0, len(going), place_tags.CHUNK):
+                    await _retry_once(f"„{name}“ entfernen",
+                                      lambda c=going[start:start + place_tags.CHUNK]: untag_assets(ids[name], c))
+            out["merged"] += 1
+            out["moved"] += len(photos)
+            await log_info("tools", f"Ortsname „{name}“ in den Ortsbaum übernommen",
+                           f"{len(photos)} Bilder" + (", Tag gelöscht" if name in gone else
+                                                      f", {len(held[name] - photos)} behalten das Tag"))
+        except Exception as e:
+            await fail(name, e)
+    if put_in_place or leaving:
+        _cleanup_phase("merge_verifying")
+        _cleanup_progress["current"], _cleanup_progress["total"] = 0, 0
+        try:
+            drops = {n: p for n, p in leaving.items() if n not in broken and p}
+            if await place_tags.settle(put_in_place, drops, gone):
+                out["repaired"] = sorted(drops)
+        except Exception as e:
+            out["error"] = _reason(e)
+            await log_warning("tools", "Ortsnamen: Nachkontrolle in Immich fehlgeschlagen", out["error"])
+    return out
 
 
 async def _retag(names: list[str], ids: dict, sidecar_files: dict, sidecar_fields: dict,
@@ -1267,6 +1362,82 @@ async def _retag(names: list[str], ids: dict, sidecar_files: dict, sidecar_field
                    f"{files_changed} Sidecars entfernt, {kept} behalten sie (ohne Job)")
     return {"names": len(names), "jobs": made["total"], "refused": made["refused"], "rerun_id": made["rerun_id"],
             "untagged": untagged, "files_changed": files_changed, "kept": kept}
+
+
+# --- Falsche Orte korrigieren (place_tags.py) ---------------------------------
+
+_last_places: dict = {}
+
+
+def _places_hooks():
+    from routers.api import _cleanup_progress, _cleanup_phase
+
+    def progress(done, total):
+        _cleanup_progress["current"], _cleanup_progress["total"] = done, total
+    return {"phase": _cleanup_phase, "progress": progress, "cancelled": _cancelled}
+
+
+async def _places_scan(restrict=None):
+    """Preview: place tags the photos' own places contradict. Reads only."""
+    from routers.api import _cleanup_finish
+    try:
+        found = await place_tags.scan(**_places_hooks(), restrict=restrict)
+        _last_places.clear()
+        _last_places.update(found)
+        await _cleanup_finish(result={"mode": "places_scan", "cancelled": found["cancelled"],
+                                      "items": found["items"]})
+        await log_info("tools", f"Falsche Orte, Vorschau: {len(found['items'])} Vorschläge",
+                       f"{sum(r['photos'] for r in found['items'] if r['selected'])} Bilder vorgewählt, "
+                       f"{sum(r['photos'] for r in found['items'] if not r['selected'])} nicht")
+    except Exception as e:
+        await _cleanup_finish(error=_reason(e))
+
+
+async def _places_repair(chosen: set[int]):
+    """Carry out the ticked rows of the preview."""
+    from routers.api import _cleanup_finish
+    try:
+        found = dict(_last_places)
+        _last_places.clear()
+        result = await place_tags.repair(found, chosen, call=_retry_once, **_places_hooks())
+        await _cleanup_finish(result={"mode": "places_apply", **result})
+        await log_info("tools", f"Falsche Orte korrigiert: {result['photos']} Bilder",
+                       f"fehlgeschlagen={result['failed']}, nachkorrigiert={result['repaired']}"
+                       + (f", letzter Fehler: {result['error']}" if result["error"] else ""))
+    except Exception as e:
+        await _cleanup_finish(error=_reason(e))
+
+
+@router.post("/places/scan")
+async def scan_places(request: Request):
+    from routers.api import _cleanup_progress, _cleanup_reset
+    if _cleanup_progress.get("running"):
+        return JSONResponse({"ok": False, "detail": await _t("err_busy")}, status_code=409)
+    _cancel["requested"] = False
+    _cleanup_reset("tag_places")
+    asyncio.create_task(_places_scan())
+    return JSONResponse({"ok": True})
+
+
+@router.post("/places/apply")
+async def apply_places(request: Request):
+    """Carry out the ticked rows (`selected`: their ids) — refused without a preview."""
+    from routers.api import _cleanup_progress, _cleanup_reset
+    if _cleanup_progress.get("running"):
+        return JSONResponse({"ok": False, "detail": await _t("err_busy")}, status_code=409)
+    if not _last_places.get("items"):
+        return JSONResponse({"ok": False, "detail": await _t("err_no_preview")}, status_code=409)
+    form = await request.form()
+    try:
+        chosen = {int(i) for i in (form.get("selected") or "").split(",") if i.strip()}
+    except ValueError:
+        chosen = set()
+    if not chosen or not chosen <= {r["id"] for r in _last_places["items"]}:
+        return JSONResponse({"ok": False, "detail": await _t("err_changed")}, status_code=409)
+    _cancel["requested"] = False
+    _cleanup_reset("tag_places")
+    asyncio.create_task(_places_repair(chosen))
+    return JSONResponse({"ok": True})
 
 
 # --- Leere Tags löschen (tag_groups_migration.empty_tags) ---------------------

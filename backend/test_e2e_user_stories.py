@@ -2542,53 +2542,117 @@ async def test_us32_model_that_thinks():
         await restore_pause(found)
 
 
+async def _place_photo(name, city, words, set_id):
+    """A photo with GPS through the pipeline, geocoded to `city`, the AI
+    writing `words`. Returns (job id, asset id)."""
+    path = f"{INBOX}/__e2e_{name}_{TS}.jpg"
+    make_unique_jpg(path)
+    add_gps(path)
+    CLEANUP_FILES.append(path)
+
+    async def ia05(job, session):
+        return {**TG_AI, "tags": list(words), "quality": "gut"}
+    with FakeGeo(city), replaced_step("IA-05", ia05):
+        job_id = await create_and_run_job(os.path.basename(path), path, use_immich=True, set_id=set_id)
+    asset = (await get_job(job_id)).immich_asset_id
+    if asset:
+        CLEANUP_ASSETS.append(asset)
+    return job_id, asset
+
+
+async def _run_merge_places(names):
+    """"Schreibweisen zusammenführen" in Immich, without the AI: carry out the
+    ticked proposals for `names`. Returns them."""
+    from routers import api, tools
+    api._cleanup_reset("tag_merge")
+    await tools._scan_merge(False, True, False, False)
+    items = [i for i in (api._cleanup_progress.get("result") or {}).get("items") or [] if i["name"] in names]
+    api._cleanup_reset("tag_merge")
+    await tools._merge_apply({i["id"] for i in items if i["selected"]})
+    await asyncio.sleep(4)
+    return items
+
+
 async def test_us33_place_name_into_tree():
     """US-33: a flat place name goes into the places tree ("Schreibweisen
-    zusammenführen"): the photo of a pipeline job that carries it flat
-    gets the node and loses the flat tag. The branch is one of the test's
-    own (a real place name would be shared with the rest of the dev
-    library, and the geocoder is not needed for the tool)."""
+    zusammenführen"): the photo taken there carries its place already and
+    loses the flat tag. The town is one of the test's own (a real one would
+    be shared with the rest of the dev library)."""
     print("\n-- US-33: flacher Ortsname wandert in den Ortsbaum --")
-    import content_language
     from immich_client import delete_tag, ensure_tag_path, list_tags, tag_assets
-    from routers import api, tools
-    root = (await content_language.current()).roots[2]
-    land = f"E2Eland{TS}"
-    path = f"{INBOX}/__e2e_us33_{TS}.jpg"
-    make_unique_jpg(path)
-    CLEANUP_FILES.append(path)
-    found = await saved_pause()
-    await restore_pause({k: (False if k == "paused" else "") for k in _PAUSE_KEYS})
-    try:
-        job_id = await create_and_run_job(os.path.basename(path), path, use_immich=True)
-        await wait_done([job_id], timeout=300)
-        asset = (await get_job(job_id)).immich_asset_id
-        if asset:
-            CLEANUP_ASSETS.append(asset)
-        await ensure_tag_path(f"{root}/{land}")  # the branch, as IA-08 builds one
-        flat = await ensure_tag_path(land)
-        await tag_assets(flat["id"], [asset])
-        await asyncio.sleep(4)  # Immich's index lags behind a tag write
-        api._cleanup_reset("tag_merge")
-        await tools._scan_merge(False, True, False, False)
-        res = api._cleanup_progress.get("result") or {}
-        it = next((i for i in res.get("items") or [] if i["name"] == land), None)
-        check("US33-01 Vorschlag: der flache Ortsname in seinen Ast, angehakt, das Bild bekommt ihn",
-              it and it["kind"] == "place" and it["into"] == f"{root}/{land}" and it["selected"]
-              and it["without_place"] == 1, f"{it}")
-        api._cleanup_reset("tag_merge")
-        await tools._merge_apply({it["id"]} if it else set())
-        await asyncio.sleep(4)
-        tags = await get_immich_tags(asset)
-        check("US33-02 das Bild trägt den Ast, das flache Tag ist weg",
-              f"{root}/{land}" in tags and land not in tags and land not in {t["value"] for t in await list_tags()},
-              f"{sorted(tags)}")
-    finally:
-        tags = {t["value"]: t for t in await list_tags()}
-        for value in (f"{root}/{land}", land):
-            if value in tags:
-                await delete_tag(tags[value]["id"])
-        await restore_pause(found)
+    town = f"E2Estadt{TS}"
+    node = f"03 Orte/Schweiz/{town}"
+    async with RerunStage():
+        try:
+            set_id = await tg_set("us33", groups=True)
+            _job, asset = await _place_photo("us33", town, ["Brunnen"], set_id)
+            flat = await ensure_tag_path(town)
+            await tag_assets(flat["id"], [asset])
+            await asyncio.sleep(4)  # Immich's index lags behind a tag write
+            items = await _run_merge_places([town])
+            check("US33-01 Vorschlag: der flache Ortsname in seinen Ast, angehakt, das Bild hat ihn schon",
+                  len(items) == 1 and items[0]["kind"] == "place" and items[0]["into"] == node and items[0]["selected"]
+                  and items[0]["with_place"] == 1 and items[0]["without_place"] == 0, f"{items}")
+            tags = await get_immich_tags(asset)
+            check("US33-02 das Bild trägt den Ast, das flache Tag ist weg",
+                  node in tags and town not in tags and town not in {t["value"] for t in await list_tags()},
+                  f"{sorted(tags)}")
+        finally:
+            for t in await list_tags():
+                if t["value"] in (node, town):
+                    await delete_tag(t["id"])
+
+
+async def test_us46_word_is_no_place():
+    """US-46: an everyday word that is a town as well (live: "Wald",
+    "Stadt"). "Schreibweisen zusammenführen" leaves it on a photo taken
+    elsewhere; where an earlier version had moved it into the places tree,
+    "Falsche Orte korrigieren" takes the wrong place off and puts the word
+    back."""
+    print("\n-- US-46: ein Wort, das auch ein Ort ist, bleibt ein Wort --")
+    import place_tags
+    from immich_client import delete_tag, ensure_tag_path, list_tags, tag_assets, untag_assets
+    word, home = f"E2Ewald{TS}", f"E2Eheim{TS}"
+    wrong, right = f"03 Orte/Schweiz/{word}", f"03 Orte/Schweiz/{home}"
+    async with RerunStage():
+        try:
+            set_id = await tg_set("us46", groups=True)
+            _j1, pond = await _place_photo("us46a", home, [word, "Teich"], set_id)   # a wood near home
+            _j2, town = await _place_photo("us46b", word, ["Brunnen"], set_id)       # taken in the town of that name
+            check("US46-01 die Pipeline setzt Wort und Ort richtig",
+                  {word, right} <= set(await get_immich_tags(pond)) and wrong in await get_immich_tags(town),
+                  f"{await get_immich_tags(pond)}")
+            flat = await ensure_tag_path(word)
+            await tag_assets(flat["id"], [town])  # the photo of the town carries the name flat as well
+            await asyncio.sleep(4)
+            items = await _run_merge_places([word])
+            a, b = set(await get_immich_tags(pond)), set(await get_immich_tags(town))
+            check("US46-02 Zusammenführen: nur das Bild aus dem Ort verliert das flache Tag, das andere behält das Wort",
+                  len(items) == 1 and items[0]["stay"] == 1 and {word, right} <= a and wrong not in a
+                  and wrong in b and word not in b, f"{items} {sorted(a)} {sorted(b)}")
+            # What version 3.11.8 made of it on live.
+            node = await ensure_tag_path(wrong)
+            await tag_assets(node["id"], [pond])
+            await untag_assets(flat["id"], [pond])
+            await asyncio.sleep(4)
+            found = await place_tags.scan(restrict=lambda v: str(TS) in v)
+            check("US46-03 Reparatur, Vorschau: ein Bild am falschen Ort, angehakt, eines ist wirklich dort",
+                  [(r["node"], r["word"], r["reason"], r["photos"], r["here"], r["selected"]) for r in found["items"]]
+                  == [(wrong, word, "word", 1, 1, True)], f"{found['items']}")
+            out = await place_tags.repair(found, {r["id"] for r in found["items"]})
+            await asyncio.sleep(4)
+            a, b = set(await get_immich_tags(pond)), set(await get_immich_tags(town))
+            check("US46-04 der falsche Ort ist weg, das Wort wieder da, der richtige Ort bleibt",
+                  out["photos"] == 1 and not out["failed"] and wrong not in a and {word, right} <= a, f"{out} {sorted(a)}")
+            check("US46-05 das Bild aus dem Ort bleibt, wie es ist", wrong in b and word not in b, f"{sorted(b)}")
+            status = await refresh_from_sidecar(pond)
+            a = set(await get_immich_tags(pond))
+            check("US46-06 auch nach neuem Einlesen der Sidecar", status in (200, 204) and wrong not in a
+                  and {word, right} <= a, f"{status} {sorted(a)}")
+        finally:
+            for t in await list_tags():
+                if t["value"] in (wrong, right, word):
+                    await delete_tag(t["id"])
 
 
 async def test_us34_orphan_found_again():
@@ -4328,6 +4392,7 @@ async def main():
         test_us43_old_archive,
         test_us44_tile_facts,
         test_us45_late_upload_answer,
+        test_us46_word_is_no_place,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

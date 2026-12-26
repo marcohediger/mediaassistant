@@ -264,6 +264,18 @@ drops a new assignment right after a tag change, and those are repaired.
 > stays in the XMP sidecar and Immich re-creates it as a new tag on the next
 > re-index. Both switches are on by default for that reason.
 
+**A flat place name goes into the places tree** (`Bern` → `03 Orte/Schweiz/Bern`),
+decided per photo: only photos taken there, by the coordinates their job read.
+`Wald` and `Stadt` are Swiss places and everyday words; on a photo taken
+elsewhere, or without coordinates, the word stays a normal tag.
+
+### Correcting wrong places
+
+Up to 3.11.8 the merge went by the name alone and moved such words into the
+places tree. This tool finds the photos whose coordinates contradict a place
+tag, shows them per place with the reason and examples, takes the wrong place
+off and sets the word as a normal tag again. The right place stays.
+
 ### Deleting empty tags
 
 Lists the tags in Immich no photo carries any more (photos in the trash and

@@ -24,11 +24,11 @@ L  The language of the content (content_language.py): Swiss German makes
    with "ß" only, carried out in Immich; English proposes no umlaut cases
    and translates a German tag into an existing English one. Runs last —
    it scans and merges anew.
-P  Flat place names into the places tree: a name one node bears goes into
-   it (ticked), one two branches bear is proposed unticked with the other
-   named; another spelling chains on; the photo that has the place keeps
-   just its node, the one with only flat names gets the deepest node and
-   not its parent besides.
+P  Flat place names into the places tree, decided per photo by the place its
+   job found: only photos taken there go into the node, each at the deepest
+   one; of two branches with the name the right one; another spelling chains
+   on. A word that is a place as well ("Wald") stays a word on photos taken
+   elsewhere, without coordinates or without a job. Sidecars alike.
 D  Deleting a tag that is gone already: Immich 3 answers 400, not 404 —
    that is done; a key without the right to delete (403) still fails. A merge
    whose delete timed out after Immich had deleted the tag (live: 15 big
@@ -468,68 +468,117 @@ async def part_l():
         await config_manager.set(cl.CONFIG_KEY, before if before is not None else "")
 
 
+async def job_for(asset: str, *, place: dict | None = None, words=()) -> str:
+    """A finished job of a photo in Immich: the place its geocoding found
+    (None: no coordinates) and the flat words MediaAssistant wrote."""
+    from datetime import datetime
+    from models import Job
+    from test_support.seed import seed_results
+    key = f"MERGE-{TS}-{ASSETS.index(asset)}"
+    async with database.async_session() as s:
+        job = Job(filename=f"{key}.jpg", original_path=f"{SANDBOX}/jobs/{key}.jpg", target_path=f"immich:{asset}",
+                  debug_key=key, status="done", immich_asset_id=asset, use_immich=True, completed_at=datetime.now())
+        s.add(job)
+        await seed_results(s, job, {
+            "IA-03": {**place, "provider": "test"} if place else {"status": "skipped", "reason": "no GPS"},
+            "IA-05": {"type": "Persönliches Foto", "tags": list(words)},
+            "IA-08": {"immich_tags_written": list(words)}})
+        await s.commit()
+    return key
+
+
+async def tags_of(*asset_ids) -> dict[str, set]:
+    url, key = await immich()
+    async with httpx.AsyncClient(timeout=30) as c:
+        return {x: {t["value"] for t in (await c.get(f"{url}/api/assets/{x}", headers={"x-api-key": key})).json()
+                    .get("tags") or []} for x in asset_ids}
+
+
 async def part_p():
     print("\n-- P: flat place names into the places tree --")
     import content_language as cl
-    from immich_client import delete_tag, ensure_tag_path, get_immich_config, list_tag_assets
+    from immich_client import delete_tag, ensure_tag_path
     from routers import api
     from routers import tools
     root = (await cl.current()).roots[2]
     land, city, dup, shout = f"Testland{TS}", f"Teststadt{TS}", f"Doppel{TS}", f"TESTLAND{TS}"
-    a = [await upload(d) for d in ("Altstadt mit Brunnen", "Markt in der Altstadt", "Hafen am Abend")]
+    other, wood = f"Anderland{TS}", f"Wald{TS}"
+    texts = ("Altstadt mit Brunnen", "Markt in der Altstadt", "Hafen am Abend", "Fahne im Wind",
+             "Teich im Wald", "Weg im Wald", "Dorfplatz")
+    a = [await upload(d) for d in texts]
+    at_city = {"country": land, "state": "", "city": city, "suburb": ""}
+    await job_for(a[0], place=at_city, words=[land])
+    await job_for(a[1], place=at_city, words=[land, city])
+    await job_for(a[2], place={"country": other, "state": "", "city": dup, "suburb": ""}, words=[dup])
+    # a[3]: no job at all, the flat country came with the file.
+    await job_for(a[4], place=at_city, words=[wood])            # the word, taken elsewhere
+    await job_for(a[5], words=[wood])                           # the word, no coordinates
+    await job_for(a[6], place={"country": land, "state": "", "city": wood, "suburb": ""}, words=[wood])  # really there
     await immich_idle()
     city_node = await ensure_tag_path(f"{root}/{land}/{city}")  # as IA-08 builds it
-    await ensure_tag_path(f"{root}/{land}/{dup}")
-    await ensure_tag_path(f"{root}/Anderland{TS}/{dup}")        # a name two branches bear
-    await tag_assets_of(city_node["id"], a[0])                  # a[0]: the place in the tree already
-    await tag(land, a[0], a[1])
+    for path in (f"{root}/{land}/{dup}", f"{root}/{other}/{dup}", f"{root}/{land}/{wood}"):
+        await ensure_tag_path(path)                             # `dup`: a name two branches bear
+    await tag_assets_of(city_node["id"], a[0], a[4])            # the place in the tree already
+    await tag(land, a[0], a[1], a[3])
     await tag(city, a[1])                                       # a[1]: only flat names
     await tag(shout, a[1])
     await tag(dup, a[2])
+    await tag(wood, a[4], a[5], a[6])
     # Sidecars: one with a more exact place in its tree, one with a tree but no
-    # place, one without a tree at all (it keeps its flat name).
-    side = {k: f"{LIB}/photos/place_{k}_{TS}.jpg.xmp" for k in ("placed", "tree", "flat")}
-    for k, extra in (("placed", ["-TagsList=" + land, f"-TagsList={root}/{land}/{city}"]),
-                     ("tree", ["-TagsList=" + land]), ("flat", [])):
-        subprocess.run(["exiftool", "-q", "-o", side[k], f"-Subject={land}", *extra], check=True)
+    # place, one without a tree at all, one with another place (the word).
+    side = {k: f"{LIB}/photos/place_{k}_{TS}.jpg.xmp" for k in ("placed", "tree", "flat", "word")}
+    for k, name, extra in (("placed", land, ["-TagsList=" + land, f"-TagsList={root}/{land}/{city}"]),
+                           ("tree", land, ["-TagsList=" + land]), ("flat", land, []),
+                           ("word", wood, ["-TagsList=" + wood, f"-TagsList={root}/{land}/{city}"])):
+        subprocess.run(["exiftool", "-q", "-o", side[k], f"-Subject={name}", *extra], check=True)
     await immich_idle()
     await asyncio.sleep(3)
     try:
         res = await run_scan(ai=False, translate=False)
         r = res.get("result") or {"items": []}
-        it = item(r, land)
-        check("P-01 a flat place name goes into its node, ticked; one photo has the place, one gets it",
-              it and it["kind"] == "place" and it["into"] == f"{root}/{land}" and it["selected"]
-              and it["with_place"] == 1 and it["without_place"] == 1, f"{it}")
-        it = item(r, city)
-        check("P-02 a city: into its node below the country", it and it["kind"] == "place"
-              and it["into"] == f"{root}/{land}/{city}" and it["selected"], f"{it}")
-        it = item(r, dup)
-        check("P-03 a name two branches bear: proposed, not ticked, the other branch named",
-              it and it["kind"] == "place" and not it["selected"] and len(it["others"]) == 1, f"{it}")
+
+        def place(name):
+            return [i for i in r["items"] if i["name"] == name and i["kind"] == "place"]
+        it = (place(land) or [None])[0]
+        check("P-01 a flat place name goes into its node, ticked: one photo has the place, one gets it, one has no job",
+              it and it["into"] == f"{root}/{land}" and it["selected"]
+              and (it["with_place"], it["without_place"], it.get("stay")) == (1, 1, 1), f"{it}")
+        it = (place(city) or [None])[0]
+        check("P-02 a city: into its node below the country",
+              it and it["into"] == f"{root}/{land}/{city}" and it["selected"], f"{it}")
+        found = place(dup)
+        check("P-03 a name two branches bear: only the one the photo was taken in is proposed",
+              [i["into"] for i in found] == [f"{root}/{other}/{dup}"] and found[0]["selected"], f"{found}")
         it = item(r, shout)
         check("P-04 another spelling of it: into the flat name first (the chain goes on into the node)",
               it and it["kind"] == "spelling" and it["into"] == land and it["selected"], f"{it}")
         check("P-05 the node is shown as existing, with its photos",
               (r["members"].get(f"{root}/{land}") or {}).get("exists") is True)
-        chosen = {i["id"] for i in r["items"] if i["name"] in (land, city, shout) and i["selected"]}
+        it = (place(wood) or [None])[0]
+        check("P-13 a word that is a place as well: only the photo taken there, the other two keep the word",
+              it and it["into"] == f"{root}/{land}/{wood}"
+              and (it["with_place"], it["without_place"], it.get("stay")) == (0, 1, 2), f"{it}")
+        chosen = {i["id"] for i in r["items"] if i["name"] in (land, city, shout, dup, wood) and i["selected"]}
         api._cleanup_reset("tag_merge")
         await tools._merge_apply(chosen)
         out = api._cleanup_progress.get("result") or {}
         await immich_idle()
         await asyncio.sleep(3)
         t = await tags_now()
-        check("P-06 the flat place names are gone, the ambiguous one stays",
-              not {land, city, shout} & set(t) and dup in t and not out.get("failed"), f"{out}")
-        url, key = await get_immich_config()
-        async with httpx.AsyncClient(timeout=30) as c:
-            tags_of = {x: {tg["value"] for tg in (await c.get(f"{url}/api/assets/{x}", headers={"x-api-key": key})).json()
-                           .get("tags") or []} for x in a}
+        check("P-06 a flat name goes when no photo is left; the ones still in use stay",
+              not {city, shout, dup} & set(t) and {land, wood} <= set(t) and not out.get("failed"), f"{out}")
+        have = await tags_of(*a)
         check("P-07 the photo with the place keeps it, no parent node on top",
-              tags_of[a[0]] == {f"{root}/{land}/{city}"}, f"{tags_of[a[0]]}")
+              have[a[0]] == {f"{root}/{land}/{city}"}, f"{have[a[0]]}")
         check("P-08 the photo with only flat names gets the deepest place, not the country besides",
-              tags_of[a[1]] == {f"{root}/{land}/{city}"}, f"{tags_of[a[1]]}")
-        check("P-09 the ambiguous one is untouched", tags_of[a[2]] == {dup}, f"{tags_of[a[2]]}")
+              have[a[1]] == {f"{root}/{land}/{city}"}, f"{have[a[1]]}")
+        check("P-09 the name of two branches: into the one it was taken in", have[a[2]] == {f"{root}/{other}/{dup}"},
+              f"{have[a[2]]}")
+        check("P-14 the photo without a job keeps its flat name", have[a[3]] == {land}, f"{have[a[3]]}")
+        check("P-15 the word of a photo taken elsewhere stays a word (live: 4595 photos into 'Schweiz/Wald')",
+              have[a[4]] == {wood, f"{root}/{land}/{city}"}, f"{have[a[4]]}")
+        check("P-16 the word of a photo without coordinates stays a word", have[a[5]] == {wood}, f"{have[a[5]]}")
+        check("P-17 the photo taken there gets the node", have[a[6]] == {f"{root}/{land}/{wood}"}, f"{have[a[6]]}")
 
         def fields(path):
             out = subprocess.run(["exiftool", "-j", "-Subject", "-TagsList", path], capture_output=True).stdout
@@ -540,14 +589,16 @@ async def part_p():
         check("P-10 sidecar with a more exact place: loses the flat name, keeps its place, no parent added",
               land not in subj and tree == {f"{root}/{land}/{city}"}, f"{subj} {tree}")
         subj, tree = fields(side["tree"])
-        check("P-11 sidecar with a tree but no place: gets the node", land not in subj and tree == {f"{root}/{land}"},
-              f"{subj} {tree}")
+        check("P-11 sidecar with a tree but no place: untouched", subj == {land} and tree == {land}, f"{subj} {tree}")
         subj, tree = fields(side["flat"])
         check("P-12 sidecar without a tree: untouched (keeps its flat place name)", subj == {land} and not tree,
               f"{subj} {tree}")
+        subj, tree = fields(side["word"])
+        check("P-18 sidecar with another place: the word stays", subj == {wood}
+              and tree == {wood, f"{root}/{land}/{city}"}, f"{subj} {tree}")
     finally:
         t = await tags_now()
-        for value in (f"{root}/{land}", f"{root}/Anderland{TS}"):
+        for value in (f"{root}/{land}", f"{root}/{other}"):
             if value in t:
                 await delete_tag(t[value]["id"])
 

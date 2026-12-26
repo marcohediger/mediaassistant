@@ -192,6 +192,29 @@
     <div id="merge_result" class="tools-result"></div>
 </section>
 
+{# Place tags the photos' own places contradict (place_tags.py) #}
+<section class="ui-card tools-card" id="section-tag-places" aria-labelledby="places-title">
+    <div class="ui-card-head">
+        <span class="ui-icon-tile is-success">{{ icon('map-pin', 18) }}</span>
+        <div class="ui-card-head-text">
+            <h2 class="ui-card-title" id="places-title">{{ t.tools.places_title }}</h2>
+            <p class="ui-card-desc">{{ t.tools.places_desc }}</p>
+        </div>
+    </div>
+    <div class="ui-card-body ui-form">
+        <p class="tools-text">{{ t.tools.places_hint }}</p>
+    </div>
+    <div class="ui-card-foot tools-actions">
+        <button type="button" class="ui-btn ui-btn-primary" id="btn_places_scan" onclick="placesRun('scan')">{{ icon('search') }}{{ t.tools.places_scan }}</button>
+        <button type="button" class="ui-btn ui-btn-danger" id="btn_places_apply" disabled onclick="placesApply()">{{ icon('map-pin') }}{{ t.tools.places_apply }}</button>
+        <button type="button" class="ui-btn ui-btn-secondary" id="btn_places_cancel" style="display: none;" onclick="placesCancel()">{{ icon('x') }}{{ t.tools.cancel }}</button>
+        <span id="places_state" class="tools-state" role="status" aria-live="polite"></span>
+        <div class="ui-progress ui-progress-sm tools-progress" id="places_progress" role="progressbar"
+             aria-valuemin="0" aria-valuemax="100" aria-labelledby="places-title" hidden><div class="ui-progress-bar"></div></div>
+    </div>
+    <div id="places_result" class="tools-result"></div>
+</section>
+
 {# Tags no photo carries any more (tag_groups_migration.empty_tags) #}
 <section class="ui-card tools-card" id="section-tag-empty" aria-labelledby="empty-title">
     <div class="ui-card-head">
@@ -465,6 +488,11 @@ function sidecarResume() {
                     pollMerge();
                     return;
                 }
+                if (p.task === 'tag_places') {
+                    placesBusy(true);
+                    pollPlaces();
+                    return;
+                }
                 if (p.task === 'tag_empty') {
                     emptyBusy(true);
                     pollEmpty();
@@ -492,6 +520,10 @@ function sidecarResume() {
             if (p.task === 'tag_merge' && p.result) {
                 if (p.result.mode === 'merge_scan') { mergeRestore(p.result); }
                 renderMerge(p.result);
+                return;
+            }
+            if (p.task === 'tag_places' && p.result) {
+                renderPlaces(p.result);
                 return;
             }
             if (p.task === 'tag_empty' && p.result) {
@@ -877,8 +909,8 @@ function mergeWhy(it) {
     } else if (it.kind === 'swiss') {
         why = L.merge_kind_swiss;
     } else if (it.kind === 'place') {
-        why = L.merge_kind_place.replace('{with}', it.with_place || 0).replace('{without}', it.without_place || 0);
-        if (it.others && it.others.length) { why += ' — ' + L.merge_place_others.replace('{paths}', it.others.join(', ')); }
+        why = L.merge_kind_place.replace('{with}', it.with_place || 0).replace('{without}', it.without_place || 0)
+                                .replace('{stay}', it.stay || 0);
     }
     if (why) { bits.push('<span class="tools-why">' + esc(why) + (it.reason ? ' — ' + esc(it.reason) : '') + '</span>'); }
     return bits.join('');
@@ -1083,6 +1115,135 @@ function renderMerge(res) {
     if (res.error) { h += note(esc(res.error), 'error'); }
     MERGE_READY = false;
     box.innerHTML = h;
+}
+
+// --- Falsche Orte korrigieren -------------------------------------------------
+var PLACES_READY = false, PLACES = null;
+function placesBusy(on) {
+    document.getElementById('btn_places_scan').disabled = on;
+    document.getElementById('btn_places_apply').disabled = on || !PLACES_READY;
+    var c = document.getElementById('btn_places_cancel');
+    c.style.display = on ? '' : 'none';
+    c.disabled = false;
+    if (!on) { showProgress('places_progress', null); }
+}
+function placesFail(msg) {
+    setState('places_state', msg, true);
+    placesBusy(false);
+}
+function placesCancel() {
+    document.getElementById('btn_places_cancel').disabled = true;
+    fetch('/tools/tags/cancel', {method: 'POST'});
+}
+function placesChosen() {
+    return Array.prototype.map.call(document.querySelectorAll('#places_result .places-dir:checked[value="fwd"]'),
+                                    function (c) { return Number(c.dataset.id); });
+}
+function placesRun(mode) {
+    var body = new URLSearchParams();
+    if (mode === 'apply') { body.append('selected', placesChosen().join(',')); }
+    setState('places_state', L.running);
+    PLACES_READY = false;
+    if (mode === 'scan') { document.getElementById('places_result').innerHTML = ''; }
+    placesBusy(true);
+    fetch('/tools/places/' + mode, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: body
+    }).then(function (r) { return r.json(); })
+      .then(function (d) {
+          if (!d.ok) { placesFail(d.detail); return; }
+          pollPlaces();
+      }).catch(function (e) { placesFail(String(e)); });
+}
+function placesApply() {
+    if (!confirm(L.places_confirm)) { return; }
+    placesRun('apply');
+}
+function pollPlaces() {
+    pollStatus('places_state', function (p) {
+          if (p.running) {
+              var n = p.total ? ' (' + p.current + '/' + p.total + ')' : '';
+              setState('places_state', phaseText(p) + n);
+              showProgress('places_progress', p);
+              setTimeout(pollPlaces, 1000);
+              return;
+          }
+          if (p.error) { placesFail(p.error); return; }
+          setState('places_state', '');
+          renderPlaces(p.result);
+          placesBusy(false);
+    }, placesFail);
+}
+function placesCount() {
+    var el = document.getElementById('places_count');
+    if (!el || !PLACES) { return; }
+    var chosen = placesChosen(), all = 0, picked = 0;
+    PLACES.items.forEach(function (it) {
+        all += it.photos;
+        if (chosen.indexOf(it.id) >= 0) { picked += it.photos; }
+    });
+    el.innerHTML = L.places_found.replace('{n}', '<strong>' + all + '</strong>')
+                                 .replace('{rows}', '<strong>' + PLACES.items.length + '</strong>')
+                                 .replace('{selected}', '<strong>' + picked + '</strong>');
+    document.getElementById('btn_places_apply').disabled = !PLACES_READY || !chosen.length;
+}
+function placesDirChange(input) {
+    mergeRowState(input.closest('tr'), input.value);
+    placesCount();
+}
+function placesRow(it) {
+    var fill = function (text) { return String(text).replace('{node}', it.node).replace('{word}', it.word); };
+    var value = it.selected ? 'fwd' : 'no';
+    var opt = function (v, sign, label) {
+        return '<label class="ui-seg" title="' + esc(label) + '"><input type="radio" class="places-dir" name="places_dir_' + it.id +
+               '" value="' + v + '" data-id="' + it.id + '"' + (v === value ? ' checked' : '') +
+               ' onchange="placesDirChange(this)" aria-label="' + esc(label) + '"><span aria-hidden="true">' + sign + '</span></label>';
+    };
+    var why = esc(fill(L['places_reason_' + it.reason] || it.reason));
+    if (it.only_remove) { why += ' ' + esc(L.places_only_remove.replace('{n}', it.only_remove)); }
+    if (it.here) { why += ' ' + esc(L.places_here.replace('{n}', it.here)); }
+    if (it.samples.length) {
+        why += '<br>' + esc(L.places_sample) + ' ' + it.samples.map(function (s) {
+            return '<a class="ui-link ui-mono" href="/logs/job/' + encodeURIComponent(s.key) + '">' + esc(s.key) + '</a>' +
+                   (s.place ? ' (' + esc(s.place) + ')' : '');
+        }).join(', ');
+    }
+    return '<tr class="is-' + value + '"><td><span class="ui-tag merge-a" title="' + esc(it.node) + '">' + esc(it.node) +
+           '</span></td><td><div class="ui-segmented tools-dir" role="radiogroup" aria-label="' + esc(fill(L.places_dir_label)) +
+           '">' + opt('fwd', '→', fill(L.places_dir_fwd)) + opt('no', '✕', L.places_dir_no) + '</div></td><td>' +
+           '<span class="ui-tag merge-b' + (it.selected ? ' is-success' : '') + '" title="' + esc(it.word) + '">' + esc(it.word) +
+           '</span></td><td class="ui-num">' + esc(it.photos) + '</td><td><span class="tools-why">' + why + '</span></td></tr>';
+}
+function renderPlaces(res) {
+    var out = document.getElementById('places_result');
+    PLACES_READY = false;
+    PLACES = null;
+    if (!res) { out.innerHTML = ''; return; }
+    var h = res.cancelled ? note(esc(L.cancelled), 'warning') : '';
+    if (res.mode === 'places_scan') {
+        if (!res.items.length) {
+            out.innerHTML = h || note(esc(L.places_none), 'success');
+            return;
+        }
+        PLACES = res;
+        PLACES_READY = !res.cancelled;
+        h += '<p class="tools-line" id="places_count"></p>' +
+             '<div class="ui-table-card tools-table"><table class="ui-table ui-table-compact tools-merge-table"><thead><tr>' +
+             '<th scope="col">' + esc(L.places_col_place) + '</th><th scope="col">' + esc(L.merge_col_dir) + '</th><th scope="col">' +
+             esc(L.places_col_word) + '</th><th scope="col" class="ui-num">' + esc(L.places_col_photos) + '</th><th scope="col">' +
+             esc(L.merge_col_why) + '</th></tr></thead><tbody>' + res.items.map(placesRow).join('') + '</tbody></table></div>' +
+             note(esc(L.merge_preview_note), 'info');
+        out.innerHTML = h;
+        placesCount();
+        return;
+    }
+    h += line('<strong>' + res.photos + '</strong> ' + esc(L.places_done) +
+              (res.failed ? ' — ' + res.failed + ' ' + esc(L.failed) : ''));
+    if (res.repaired) { h += hint(esc(L.places_repaired.replace('{n}', res.repaired))); }
+    if (res.photos) { h += hint(esc(L.places_empty_hint)); }
+    if (res.error) { h += note(esc(res.error), 'error'); }
+    out.innerHTML = h;
 }
 
 // --- Leere Tags löschen -------------------------------------------------------
