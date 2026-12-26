@@ -289,6 +289,7 @@ Heute laufen höchstens so viele Jobs wie KI-Slots; lädt einer zu Immich hoch, 
 - `_ACTIVE_RUNS[job]` bekommt `steps: {modul: seit}`; `step`/`step_since` bleiben.
 - Hängt im Prozess: ein laufendes Modul länger als `STALE_TIMEOUT_S` und keine offene Dateioperation → Worker-Task abbrechen, Seiten-Tasks mit. `_requeue_or_fail` ersetzt **alle** laufenden Läufe des Jobs (heute nur `current_step`, `worker.py:226-229`).
 - Prozessübergreifend unverändert über `updated_at` (`worker.py:253-318`).
+- Datei nicht mehr an `original_path` (ab 3.11.10): Hat der Job sie laut Protokoll selbst weggeräumt (`fileops.taken_from`), wird er zurückgestellt und macht dort weiter; sonst Fehler „Quelldatei nicht mehr vorhanden“. US-47.
 
 ### 3.8 In-Prozess-Wächter
 

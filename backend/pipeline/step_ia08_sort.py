@@ -1101,10 +1101,15 @@ async def _update_asset(job, asset_id: str, *, src: str, src_exists: bool, api_k
             same = sidecar_mode
     else:
         # Resumed after the source was removed: the content may already be in
-        # Immich (the ledger says so). Without it only sidecar mode, whose file
-        # IA-07 left unchanged, can go on with the API alone.
+        # Immich (the ledger says so: this run delivered it, or IA-08 removed
+        # the source, which it does only once Immich holds the content).
+        # Without it only sidecar mode, whose file IA-07 left unchanged, can
+        # go on with the API alone.
         delivered = bool(src) and asset_id == await fileops.last_result(
             job, ("upload", "replace"), src=src, since=job.completed_at)
+        if not delivered:
+            taken = await fileops.taken_from(job, src, since=job.completed_at)
+            delivered = taken is not None and taken.actor == "IA-08" and taken.op in ("trash", "purge")
         if not (delivered or sidecar_mode):
             raise FileNotFoundError(f"Datei nicht gefunden: {src}")
         same, local_sum = True, None

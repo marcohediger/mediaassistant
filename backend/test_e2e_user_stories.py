@@ -2655,6 +2655,218 @@ async def test_us46_word_is_no_place():
                     await delete_tag(t["id"])
 
 
+# ══════════════════════════════════════════════════════════════
+# US-47: hängender Job, dessen Datei MediaAssistant schon verschoben hat
+# ══════════════════════════════════════════════════════════════
+async def _hang_and_check(jid, owner, name, *, after=True, limit=120):
+    """Run the job in a worker task; it hangs in `owner.name` — `after` the
+    real call is done, or instead of it — as on a disk that takes no write.
+    Then the watchdog looks at it. Returns the job as the watchdog left it."""
+    import worker
+    real, reached = getattr(owner, name), asyncio.Event()
+
+    async def hanging(*args, **kwargs):
+        if after:
+            await real(*args, **kwargs)
+        reached.set()
+        await asyncio.sleep(3600)
+
+    old_timeout = worker.STALE_TIMEOUT_S
+    setattr(owner, name, hanging)
+    task = asyncio.create_task(worker._run_job(jid, "us47", f"us47-{jid}"))
+    try:
+        await asyncio.wait({task, asyncio.ensure_future(reached.wait())}, timeout=limit,
+                           return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.sleep(0.5)
+        worker.STALE_TIMEOUT_S = 0.3
+        await worker.recover_stale_jobs({task}, {jid: task})
+    finally:
+        worker.STALE_TIMEOUT_S = old_timeout
+        setattr(owner, name, real)
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=30)
+    if not reached.is_set():
+        raise AssertionError(f"Job #{jid} kam nicht bis {name}")
+    return await get_job(jid)
+
+
+async def test_us47_hung_after_own_move():
+    """US-47: a busy NAS, single steps over 15 minutes. The watchdog looked
+    only whether the file still lies at original_path and failed jobs whose
+    file MediaAssistant itself had moved on: into Immich and the trash, or
+    into the duplicate folder (live 2026-12-24, MA-2026-111051 / -111053 /
+    -111323 / -111330). Now they go back to the queue and finish."""
+    print("\n-- US-47: haengender Job, Datei schon von MediaAssistant verschoben --")
+    import subprocess
+    import fileops
+    from config import config_manager
+    from database import async_session
+    from folder_path import folder_path_of
+    from models import FileCopy, Job, ProcessingSet
+    from pipeline import reset_job_for_retry, run_pipeline, step_ia08_sort, step_ia10_cleanup
+    from sqlalchemy import select, update
+    from test_support.invariants import check_no_file_lost
+    folder = f"us47 Flug {TS}"
+    os.makedirs(f"{INBOX}/{folder}", exist_ok=True)
+
+    async def new(set_id, name, *, data=None, immich=True):
+        path = f"{INBOX}/{folder}/__e2e_us47{name}_{TS}.jpg"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if data is None:
+            noise_jpg(path)
+            add_gps(path)
+        else:
+            with open(path, "wb") as f:
+                f.write(data)
+        CLEANUP_FILES.append(path)
+        jid = await insert_job(os.path.basename(path), path, f"E2E-US47{name}-{TS}", status="queued",
+                               use_immich=immich, set_id=set_id, source_inbox_path=INBOX, file_hash=sha256(path))
+        return jid, path
+
+    async def assets_of(jid):
+        async with async_session() as s:
+            found = (await s.execute(select(FileCopy.location).where(
+                FileCopy.job_id == jid, FileCopy.kind == "immich"))).scalars().all()
+        CLEANUP_ASSETS.extend(found)
+        return found
+
+    async def note(job):
+        async with async_session() as s:
+            rows = (await s.execute(select(FileCopy.kind, FileCopy.state).where(FileCopy.job_id == job.id))).all()
+        return (f"{job.status} {job.current_step} retry={job.retry_count} target={job.target_path} "
+                f"{(job.error_message or '')[:160]} {[tuple(r) for r in rows]}")
+
+    frames_before = await config_manager.get("video.thumbnail_enabled", False)
+    async with RerunStage():
+        try:
+            await config_manager.set("video.thumbnail_enabled", True)
+            set_id = await e2e_set("us47", target_mode="immich", write_mode="sidecar")
+            direct_id = await e2e_set("us47d", target_mode="immich", write_mode="direct")
+            lib_id = await e2e_set("us47l", target_mode="library", write_mode="sidecar")
+            async with async_session() as s:
+                await s.execute(update(ProcessingSet).where(ProcessingSet.id == set_id).values(folder_albums=True))
+                await s.commit()
+            with FakeGeo("Bern"), replaced_step("IA-05", ai_stand_in()):
+                # 1. IA-08: uploaded, the source in the trash, the commit missing (-111051)
+                a, path = await new(set_id, "a")
+                mid = await _hang_and_check(a, step_ia08_sort, "_remove_source")
+                check("US47-01 haengt nach dem Hochladen in IA-08: Job zurueck in die Warteschlange, kein Fehler",
+                      not os.path.exists(path) and mid.status == "queued" and mid.retry_count == 1, await note(mid))
+                await run_pipeline(a)
+                job, found = await get_job(a), await assets_of(a)
+                check("US47-02 er laeuft durch: ein Bild in Immich, Job kennt es, Tags und Album da",
+                      job.status == "done" and found == [job.immich_asset_id]
+                      and "Bern" in await get_immich_tags(job.immich_asset_id)
+                      and folder in await get_immich_albums(job.immich_asset_id), f"{await note(job)} {found}")
+
+                # 2. IA-10: only the clean-up is left (-111323, -111330)
+                b, path = await new(set_id, "b")
+                mid = await _hang_and_check(b, step_ia10_cleanup, "_cleanup_sidecar", after=False)
+                uploaded = mid.immich_asset_id
+                check("US47-03 haengt in IA-10: zurueck in die Warteschlange, kein Fehler",
+                      not os.path.exists(path) and uploaded and mid.status == "queued", await note(mid))
+                await run_pipeline(b)
+                job, found = await get_job(b), await assets_of(b)
+                check("US47-04 nur das Aufraeumen laeuft nach: fertig, dasselbe Bild, IA-08 lief einmal",
+                      job.status == "done" and found == [uploaded] and job.immich_asset_id == uploaded
+                      and len([r for r in await runs_of(b) if r.module == "IA-08"]) == 1, await note(job))
+
+                # 3. IA-02: moved into the duplicate folder, the commit missing (-111053)
+                o, path = await new(set_id, "o")
+                with open(path, "rb") as f:
+                    data = f.read()
+                await run_pipeline(o)
+                await assets_of(o)
+                c, path = await new(set_id, "c", data=data)
+                mid = await _hang_and_check(c, fileops, "move")
+                check("US47-05 haengt in IA-02 nach dem Verschieben: zurueck in die Warteschlange, kein Fehler",
+                      not os.path.exists(path) and mid.status == "queued", await note(mid))
+                await run_pipeline(c)
+                job = await get_job(c)
+                ia02 = (job.step_result or {}).get("IA-02") or {}
+                check("US47-06 er ist ein Duplikat des Originals, die Datei liegt einmal und unter ihrem Namen im "
+                      "Duplikat-Ordner, der Ordner bleibt bekannt",
+                      job.status == "duplicate" and ia02.get("match_type") == "exact"
+                      and ia02.get("original_debug_key") == f"E2E-US47o-{TS}"
+                      and os.path.isfile(job.target_path or "") and job.original_path == job.target_path
+                      and os.path.basename(job.target_path) == os.path.basename(path)
+                      and [n for n in os.listdir(os.path.dirname(job.target_path)) if "us47c" in n and
+                           not n.endswith(".log")] == [os.path.basename(path)]
+                      and await folder_path_of(job) == folder, f"{await note(job)} {ia02}")
+
+                # 4. A video found through its frames: the same move after IA-04
+                still, videos = f"{E2E_ROOT}/us47_still.jpg", []
+                make_unique_jpg(still)
+                for name, seconds, quality in (("v", 4, "18"), ("w", 3, "30")):
+                    os.makedirs(f"{INBOX}/{folder}", exist_ok=True)
+                    path = f"{INBOX}/{folder}/__e2e_us47{name}_{TS}.MOV"
+                    subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", "10", "-t",
+                                    str(seconds), "-i", still, "-c:v", "libx264", "-crf", quality, "-pix_fmt",
+                                    "yuv420p", "-g", "5", path], check=True, capture_output=True, timeout=60)
+                    CLEANUP_FILES.append(path)
+                    videos.append(await insert_job(
+                        os.path.basename(path), path, f"E2E-US47{name}-{TS}", status="queued", use_immich=True,
+                        set_id=set_id, source_inbox_path=INBOX, file_hash=sha256(path)))
+                    if name == "v":
+                        await run_pipeline(videos[0])
+                        await assets_of(videos[0])
+                mid = await _hang_and_check(videos[1], fileops, "move")
+                async with async_session() as s:  # between two modules: only a restart puts it back
+                    await s.execute(update(Job).where(Job.id == videos[1]).values(status="queued"))
+                    await s.commit()
+                await run_pipeline(videos[1])
+                job = await get_job(videos[1])
+                await assets_of(videos[1])
+                check("US47-07 Video, ueber seine Bilder als Duplikat erkannt, Neustart nach dem Verschieben: am Ende Duplikat",
+                      mid.status == "processing" and job.status == "duplicate" and os.path.isfile(job.target_path or "")
+                      and not job.immich_asset_id, f"{await note(mid)} / {await note(job)}")
+
+                # 5. Library: filed, the commit missing
+                e, path = await new(lib_id, "e", immich=False)
+                mid = await _hang_and_check(e, step_ia08_sort, "_prune_inbox_dirs")
+                await run_pipeline(e)
+                job = await get_job(e)
+                check("US47-08 lokale Ablage: zurueck in die Warteschlange, dann fertig, Datei in der Ablage",
+                      mid.status == "queued" and job.status == "done" and os.path.isfile(job.target_path or ""),
+                      f"{await note(mid)} / {await note(job)}")
+
+                # 6. Direct mode, the file unchanged: nothing uploaded in this run, the work copy removed
+                async def ia07_skips(job, session):
+                    return {"status": "skipped", "reason": "US-47", "keywords_written": ["Bern"]}
+                with replaced_step("IA-07", ia07_skips):
+                    d, path = await new(direct_id, "d")
+                    await run_pipeline(d)
+                    before = (await assets_of(d))[:]
+                    prepared = await reset_job_for_retry(d)
+                    mid = await _hang_and_check(d, step_ia08_sort, "_remove_source")
+                    await run_pipeline(d)
+                job, found = await get_job(d), await assets_of(d)
+                check("US47-09 Retry im direkten Modus ohne geaenderte Datei: laeuft durch, dasselbe Bild",
+                      prepared and mid.status == "queued" and job.status == "done" and found == before
+                      and job.immich_asset_id == before[0], f"{await note(mid)} / {await note(job)}")
+
+                # 7. The file is really gone: nobody but MediaAssistant's ledger may say otherwise
+                g, path = await new(set_id, "g")
+
+                class Holder:
+                    @staticmethod
+                    async def step(job, session):
+                        os.remove(path)
+
+                async def ia06(job, session):
+                    return await Holder.step(job, session)
+                with replaced_step("IA-06", ia06):
+                    mid = await _hang_and_check(g, Holder, "step")
+                check("US47-10 Datei wirklich weg (nicht von MediaAssistant): Fehler wie bisher",
+                      mid.status == "error" and "Quelldatei nicht mehr vorhanden" in (mid.error_message or ""),
+                      await note(mid))
+            res = await check_no_file_lost([a, b, o, c, *videos, e, d])
+            check("US47-11 keine Datei verloren", res.ok, res.summary())
+        finally:
+            await config_manager.set("video.thumbnail_enabled", frames_before)
+
+
 async def test_us34_orphan_found_again():
     """US-34: a job the orphan scan marked by mistake comes back (live
     2026-11-02: ~800 regular Immich uploads had lost their target_path and
@@ -4393,6 +4605,7 @@ async def main():
         test_us44_tile_facts,
         test_us45_late_upload_answer,
         test_us46_word_is_no_place,
+        test_us47_hung_after_own_move,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

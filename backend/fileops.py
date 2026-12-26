@@ -3033,6 +3033,36 @@ async def last_result(job, ops, *, src: str | None = None, since: datetime | Non
     return row.location
 
 
+@dataclass(frozen=True)
+class Taken:
+    """The operation that took a job's file away from where it lay."""
+    op_id: int
+    op: str                 # "move", "trash" or "purge" (a work copy no longer needed)
+    actor: str | None       # e.g. "IA-02", "IA-08"
+    location: str | None    # where a move put it, if that copy is still present
+
+
+async def taken_from(job, src: str | None, *, since: datetime | None = None) -> Taken | None:
+    """The newest finished operation of `job` that took the file away from
+    `src`; None if the ledger knows of none — then the file was not removed
+    by MediaAssistant. ``since`` as in last_result."""
+    if not src:
+        return None
+    jref = await _job_ref(job)
+    query = select(FileOp.id, FileOp.op, FileOp.actor, FileOp.dst_copy_id).where(
+        FileOp.job_id == jref.id, FileOp.src == _norm(src), FileOp.op.in_(("move", "trash", "purge")),
+        FileOp.state.in_(("done", "reconciled")))
+    if since is not None:
+        query = query.where(FileOp.created_at > since)
+    async with async_session() as session:
+        found = (await session.execute(query.order_by(FileOp.id.desc()).limit(1))).first()
+        if found is None:
+            return None
+        copy = await session.get(FileCopy, found.dst_copy_id) if found.op == "move" and found.dst_copy_id else None
+    return Taken(found.id, found.op, found.actor,
+                 copy.location if copy is not None and copy.state == "present" else None)
+
+
 # System files that do not make a folder "non-empty" (Synology, macOS, Windows)
 _JUNK_FILES = frozenset({".ds_store", "thumbs.db", ".thumbs", "desktop.ini"})
 _JUNK_DIRS = frozenset({"@eadir", ".synology"})

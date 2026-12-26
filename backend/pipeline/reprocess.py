@@ -366,6 +366,26 @@ async def find_source(job, known: set[str] | None = None) -> tuple[Source | None
     return source, notes
 
 
+async def follow_duplicate_move(session, job) -> None:
+    """A run cut short (crash, hang) after IA-02 had moved the file into the
+    duplicate folder, before the job said so: point the job at the file
+    there and let the duplicate check decide again. The check of a video
+    works on the frames of IA-04 and only after it, so IA-04 runs again too."""
+    src = _local_path(job.original_path)
+    if not src or await asyncio.to_thread(os.path.lexists, src):
+        return
+    taken = await fileops.taken_from(job, src, since=job.completed_at)
+    if taken is None or taken.actor != "IA-02" or not taken.location:
+        return
+    if runs.is_done((await runs.current_runs(session, job.id)).get("IA-02")):
+        await runs.supersede(session, job, ["IA-02", "IA-04"], reason="Duplikat-Prüfung unterbrochen")
+        job.phash = None  # else execute_video_phash takes the video for checked
+    job.original_path = taken.location
+    await session.commit()
+    await log_info("IA-02", f"{job.debug_key} Duplikat war bereits verschoben (Wiederaufnahme)",
+                   f"{src} → {taken.location} (laut Protokoll #{taken.op_id})")
+
+
 async def _carry_companions(job, src: str, dst: str, actor: str) -> str | None:
     """After the move of src → dst: move the .xmp sidecar along (returns its
     new place) and drop this job's .log of the previous run. A failure here

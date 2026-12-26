@@ -70,6 +70,7 @@
 | `transfer` | `async (target, to_job, *, actor, reason) -> FileCopy` | Besitz eines Exemplars übertragen (Duplikat-Auflösung: behaltener Job übernimmt das Asset eines Spenders). |
 | `locked_by_ma` | `async (job_id, asset_id) -> bool` | Hat IA-08 das Asset dieses Jobs in den gesperrten Ordner gelegt? |
 | `last_result` | `async (job, ops, *, src=None, since=None) -> str \| None` | Wo die jüngste fertige Operation den Inhalt hingelegt hat, falls noch vorhanden — für einen Schritt, der nach einem Absturz neu läuft (R-10c, R-10e). |
+| `taken_from` | `async (job, src, *, since=None) -> Taken \| None` | Welche eigene Operation (`move`, `trash`, `purge`) die Datei von `src` weggeräumt hat; None = nicht MediaAssistant. Trennt „selbst verschoben“ von „Datei fehlt“ (Watchdog, IA-02, IA-08; 3.11.10). |
 | `reconcile_open_intents` | `async (*, older_than_s=0.0, job_ids=None, op_ids=None)` | Offene `intent`-Zeilen gegen Platte und Immich abgleichen; löscht nie eine Quelle. |
 | `settle_abandoned` | `async (job) -> list[dict]` | Liegen gebliebene offene Operationen eines Jobs abgleichen, bevor er läuft bzw. seine Datei für einen neuen Lauf vorbereitet wird (3.11.2). |
 | `prune_empty_dirs` | `async (job, start_dir, stop_at, *, actor) -> list[str]` | Ordner, die ein Verschieben leer gelassen hat, nach oben bis vor `stop_at` entfernen (R-23); `prune_empty_dirs_blocking` ist die blockierende Variante. |
@@ -618,6 +619,7 @@ Ordner-Tags und -Alben eines Jobs: `folder_path.folder_options` /
 |---|---|---|
 | `prepare_job_for_reprocess` | `async (session, job, *, keep_steps=None, drop_step_statuses=None, drop_step_codes=None, inject_steps=None, run_params=None, move_file=True, commit=True, actor=…, inject_trigger="rerun", inject_sources=None) -> bool` | Job für einen neuen Lauf vorbereiten (Datei nach `reprocess/`, Step-Reset über `runs.py`). |
 | `find_source` / `materialize` | `async (job, known=None)` / `async (job, source, *, actor)` | Wo der Inhalt des Jobs geprüft liegt; ihn über `fileops` nach `REPROCESS_DIR` holen. |
+| `follow_duplicate_move` | `async (session, job)` | Vor jedem Lauf: Hat ein abgebrochener Lauf die Datei schon in den Duplikat-Ordner verschoben, zeigt der Job danach dorthin und die Duplikat-Prüfung entscheidet neu (3.11.10). |
 | `known_hashes` / `own_copies` / `own_local_copy` | `async (job, …)` | Alle Hashes des Jobs; eigene Exemplare im Register; eigenes lokales, jetzt geprüftes Exemplar. |
 | `duplicate_original` / `reread_as` / `missing_source_message` | | Für Retry-Meldungen: Original eines Duplikats, Job, der die Datei neu eingelesen hat, Fehlertext. |
 | `run_params` | `(job) -> dict` | Parameter des laufenden Pipeline-Laufs. |

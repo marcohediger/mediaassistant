@@ -470,26 +470,30 @@ async def _handle_duplicate(job, session, original, match_type: str, distance: i
     from file_operations import get_duplicate_dir
     dup_dir = await get_duplicate_dir(job)
     source_path = job.original_path
-    await log_info(
-        "IA-02",
-        f"{job.debug_key} Verschieben in den Duplikat-Ordner beginnt",
-        f"src={source_path} dst={dup_dir}",
-    )
-    try:
-        moved = await fileops.move(job, source_path, dup_dir + os.sep, actor="IA-02", kind="local")
-    except Exception as exc:
-        await log_warning(
+    if os.path.dirname(os.path.abspath(source_path)) == os.path.abspath(dup_dir):
+        # Resumed: an earlier run already moved it (reprocess.follow_duplicate_move).
+        dup_path = source_path
+    else:
+        await log_info(
             "IA-02",
-            f"{job.debug_key} Verschieben in den Duplikat-Ordner fehlgeschlagen",
-            f"src={source_path} error={type(exc).__name__}: {exc}",
+            f"{job.debug_key} Verschieben in den Duplikat-Ordner beginnt",
+            f"src={source_path} dst={dup_dir}",
         )
-        raise
-    dup_path = moved.location
-    await log_info(
-        "IA-02",
-        f"{job.debug_key} In den Duplikat-Ordner verschoben",
-        f"dst={dup_path} (fileops #{moved.op_id})",
-    )
+        try:
+            moved = await fileops.move(job, source_path, dup_dir + os.sep, actor="IA-02", kind="local")
+        except Exception as exc:
+            await log_warning(
+                "IA-02",
+                f"{job.debug_key} Verschieben in den Duplikat-Ordner fehlgeschlagen",
+                f"src={source_path} error={type(exc).__name__}: {exc}",
+            )
+            raise
+        dup_path = moved.location
+        await log_info(
+            "IA-02",
+            f"{job.debug_key} In den Duplikat-Ordner verschoben",
+            f"dst={dup_path} (fileops #{moved.op_id})",
+        )
 
     # Write .log file
     log_lines = [

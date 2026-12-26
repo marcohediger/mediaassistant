@@ -1,5 +1,29 @@
 # Changelog
 
+## v3.11.10 — 2026-12-26
+
+### Fix: „Quelldatei nicht mehr vorhanden“, obwohl MediaAssistant die Datei selbst verschoben hatte
+
+Am 24.12. war das NAS auf Live so ausgelastet, dass einzelne Schritte über
+15 Minuten dauerten. MediaAssistant hielt die Jobs für hängend und schaute nur
+noch, ob die Datei am alten Ort liegt. Dort war sie nicht mehr: Sie lag schon in
+Immich und im Papierkorb oder im Duplikat-Ordner. Vier Jobs endeten so als
+Fehler (`MA-2026-111051`, `-111053`, `-111323`, `-111330`). Verloren ging nichts.
+
+- **Der Job macht weiter:** Steht im Protokoll, dass MediaAssistant die Datei
+  selbst weggeräumt hat, kommt der Job zurück in die Warteschlange und läuft an
+  der Stelle weiter. In Immich entsteht nichts doppelt.
+- **Duplikate:** Bricht ein Lauf ab, nachdem die Datei schon im Duplikat-Ordner
+  liegt, findet der nächste Lauf sie dort und entscheidet neu. Das galt bisher
+  auch nach einem Neustart nicht, der Job endete als Fehler. Dasselbe gilt für
+  Videos, die erst über ihre Bilder als Duplikat erkannt werden.
+- **Retry im direkten Modus:** Hatte sich die Datei nicht geändert und brach der
+  Lauf nach dem Entfernen der Arbeitskopie ab, scheiterte der nächste Versuch.
+- **Datei wirklich weg:** Dann bleibt es beim Fehler wie bisher.
+
+Die vier Jobs auf Live holt „Wiederholen“ zurück. Neue E2E-Story **US-47** mit
+allen Fällen, vor der Behebung rot.
+
 ## v3.11.9 — 2026-12-26
 
 ### Fix: „Schreibweisen zusammenführen“ hielt normale Wörter für Orte

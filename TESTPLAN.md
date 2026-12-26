@@ -1309,3 +1309,4 @@ Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 | US-44 | Angaben auf der Duplikat-Seite | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate, Ordner |
 | US-45 | Immich antwortet beim Upload zu spät | Ersetzen gibt auf → Fehler, Bild trotzdem in Immich → Retry erkennt es an der Prüfsumme, gehört dem Job, altes Bild im Papierkorb; neues Bild: MediaAssistant wartet, einmal übertragen |
 | US-46 | Ein Wort, das auch ein Ort ist | „Schreibweisen zusammenführen“ lässt dem Bild von anderswo sein Wort; falscher Ort von 3.11.8 → „Falsche Orte korrigieren“ entfernt ihn und setzt das Wort zurück |
+| US-47 | Hängender Job, Datei schon verschoben | Hänger in IA-08 (Immich, Ablage, Retry direkt), IA-10, IA-02 bzw. Video nach IA-04 → zurück in die Warteschlange, läuft zu Ende, nichts doppelt, keine Datei verloren; Datei wirklich weg → Fehler |

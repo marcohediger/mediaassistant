@@ -199,6 +199,8 @@ async def _run_pipeline(job_id: int):
                                   job.error_message)
                 return
 
+        await reprocess.follow_duplicate_move(session, job)
+
         # Run parameters (e.g. _force_reupload, _retry_previous_immich_tags)
         # belong to exactly this run. They stay job values while it runs, so
         # a crash hands them to the resumed run, every module run notes them,

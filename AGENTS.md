@@ -454,6 +454,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-44: Angaben auf der Duplikat-Seite** | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → das zweite ist ähnliches Duplikat → die Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate und Ordner |
 | **US-45: Antwort von Immich zu spät** | Behaltenes Duplikat ersetzt ein Bild, Immich antwortet erst nach dem Schreiben, MediaAssistant gibt auf → Job auf Fehler, das Bild liegt trotzdem in Immich → Retry: an der Prüfsumme erkannt, gehört dem Job, das alte im Papierkorb; neues Bild: MediaAssistant wartet, Job fertig, einmal übertragen |
 | **US-46: Ein Wort, das auch ein Ort ist** | Zwei Fotos durch die Pipeline: eines mit KI-Tag „Wald“ von anderswo, eines aus dem Ort dieses Namens → „Schreibweisen zusammenführen“ lässt dem ersten sein Wort; der Zustand von 3.11.8 nachgestellt → „Falsche Orte korrigieren“ nimmt den falschen Ort weg, setzt das Wort zurück, auch nach neuem Einlesen der Sidecar |
+| **US-47: Hängender Job, Datei schon verschoben** | Foto bzw. Video durch die Pipeline, die in IA-08 (Immich, Ablage, Retry im direkten Modus), IA-10 bzw. nach dem Verschieben in den Duplikat-Ordner hängen bleibt → der Watchdog stellt den Job zurück statt auf Fehler, er läuft zu Ende: ein Bild in Immich, Tags und Album da, Duplikat einmal im Duplikat-Ordner; Datei wirklich weg → Fehler wie bisher |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -560,6 +561,10 @@ Kurzfassung. Grundsätze, Datenmodell und die Risiken R-01 … R-26 stehen in
   der nach einem Absturz neu läuft, holt sein schon erledigtes Ergebnis über
   `fileops.last_result()` (IA-08 und der Worker-Download nach einem
   abgebrochenen Ersetzen in Immich, R-10e).
+- **„Datei fehlt“ erst nach dem Protokoll.** Liegt eine Datei nicht mehr an
+  `original_path`, sagt `fileops.taken_from()`, ob MediaAssistant sie selbst
+  weggeräumt hat. Dann ist der Job unterbrochen, nicht seine Datei verloren
+  (Watchdog, `reprocess.follow_duplicate_move`, IA-08; US-47).
 - **Dateien ohne Job** (alte Ablage unter `/archive`, `archive_check.py`)
   löscht nur `fileops.remove_archive_file`: Zeile `purge` mit `src_kind
   archive` und `job_id NULL`, vorher und nachher im Systemlog. Nur solange
@@ -945,6 +950,7 @@ Mantra:
 | `MA-2026-95430` (Video, 4,7 GB) | Immich antwortet erst, wenn die Datei auf der Platte liegt; MediaAssistant gab nach 120 s auf, Immich legte sie trotzdem an, jeder Retry lief in dieselbe Grenze | v3.11.6 |
 | SSO-Anmeldung führt zurück auf die Anmeldeseite | SSO-Server auf demselben ausgelasteten NAS, Antwort nach 33 bis über 90 s; MediaAssistant gab nach 5 s auf (Standard von httpx) und sagte nichts | v3.11.8 |
 | `MA-2026-4005`, `-53750` und rund 6400 Zuordnungen | „Schreibweisen zusammenführen“ hielt ein normales Tag für einen Ort, sobald genau ein Ort gleich hiess („Wald“, „Stadt“); der Vorschlag war angehakt | v3.11.9 |
+| `MA-2026-111051`, `-111053`, `-111323`, `-111330` | NAS ausgelastet, Schritte über 15 min: Der Watchdog prüfte nur, ob die Datei an `original_path` liegt, und meldete Jobs als Fehler, deren Datei MediaAssistant selbst schon nach Immich, in den Papierkorb oder in den Duplikat-Ordner verschoben hatte | v3.11.10 |
 | `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.

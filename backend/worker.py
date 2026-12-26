@@ -237,6 +237,12 @@ async def _requeue_or_fail(row, cutoff: datetime | None) -> None:
                    and not (row.source_label == "Immich" and row.immich_asset_id))
     if source_gone and await storage.unavailable([row.original_path]) is not None:
         source_gone = False  # the drive is missing, not the file: the next start parks the job
+    # The run itself moved the file on (into Immich and the trash, the library,
+    # the duplicate folder) and hung before the job said so: the next run
+    # carries on from the ledger (live 2026-12-24, MA-2026-111051 and others).
+    taken = await fileops.taken_from(row.id, row.original_path, since=row.completed_at) if source_gone else None
+    if taken is not None:
+        source_gone = False
     if retry > STALE_MAX_RETRIES:
         values = dict(status="error", error_message=(
             f"Job hängt wiederholt bei {row.current_step} ({STALE_MAX_RETRIES}x Timeout) — aufgegeben"))
@@ -271,13 +277,15 @@ async def _requeue_or_fail(row, cutoff: datetime | None) -> None:
         logger.error("Stale job %s — source file missing: %s", row.debug_key, row.original_path)
     else:
         await log_warning("pipeline", f"{row.debug_key} stale recovery (attempt {retry}/{STALE_MAX_RETRIES})",
-                          f"{row.filename} hing >={STALE_TIMEOUT_S // 60} Min bei {row.current_step}")
+                          f"{row.filename} hing >={STALE_TIMEOUT_S // 60} Min bei {row.current_step}"
+                          + (f"; die Datei hat MediaAssistant selbst weiterverschoben (#{taken.op_id} {taken.op}, "
+                             f"{taken.actor}) — der Job macht dort weiter" if taken else ""))
         logger.warning("Stale job %s at %s — requeued (attempt %d/%d)",
                        row.debug_key, row.current_step, retry, STALE_MAX_RETRIES)
 
 
 _STALE_COLUMNS = (Job.id, Job.debug_key, Job.filename, Job.current_step, Job.retry_count,
-                  Job.original_path, Job.source_label, Job.immich_asset_id, Job.step_result)
+                  Job.original_path, Job.source_label, Job.immich_asset_id, Job.step_result, Job.completed_at)
 
 
 def _hung(info: dict, now: float) -> bool:
