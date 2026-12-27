@@ -29,7 +29,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | Skript | Was | Teile / Argumente |
 |---|---|---|
 | `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-45 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
-| `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen; ExifTool ohne CVE-2026-151084 (auch am gebauten Image) | — |
+| `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen; ExifTool ohne CVE-2026-151084; Pakete genau wie in `requirements.txt` (auch am gebauten Image) | — |
 | `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
 | `test_testplan_final.py` | API/UI-Smoke-Tests zu den Abschnitten 1–12 | — |

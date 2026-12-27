@@ -1,5 +1,31 @@
 # Changelog
 
+## v3.11.11 — 2026-12-27
+
+### Fix: Der Sicherheits-Scan auf Gitea konnte die Pakete nicht prüfen
+
+Seit dem 25.12. prüft Gitea jeden Push auf Sicherheitslücken und meldete jedes
+Mal einen Fehlschlag. `requirements.txt` nannte nur Mindestversionen, die echten
+Versionen standen in `constraints.txt`. Der Scan prüfte deshalb Versionen, die
+gar nicht im Image sind (Pillow 10.0 statt 13.0.0), meldete 77 Lücken und das
+Ergebnis „nicht geprüft“.
+
+- **Feste Versionen:** `requirements.txt` enthält jetzt alle 40 Pakete mit
+  fester Version, auch die indirekten. Was die App braucht, steht in
+  `requirements.in`, `constraints.txt` entfällt. Übrig bleibt eine Meldung
+  mittlerer Stufe zu Pillow (CVE-2026-137940), für die es noch keine korrigierte
+  Version gibt. Sie betrifft `ImageMath`, das MediaAssistant nicht benutzt.
+- **joserfc 1.8.0** (vorher 1.7.5) behebt CVE-2026-119284: Eine übergrosse
+  Antwort bei der SSO-Anmeldung belegte unnötig Speicher.
+- **Build auf GitHub:** Die verwendeten Bausteine sind auf einen festen Stand
+  gesetzt statt auf eine Marke wie `v4`, die sich verschieben lässt.
+- **Build auf Gitea:** Dort wird der Docker-Build übersprungen. Er schlug bei
+  jeder Version fehl, weil dem Runner Docker fehlt; das Image kommt von GitHub.
+- **Startpfad-Test:** `test_startup_imports.py` vergleicht die Liste mit dem, was
+  im Image installiert ist, und lehnt ein Paket ohne feste Version ab.
+
+An der Verarbeitung ändert sich nichts.
+
 ## v3.11.10 — 2026-12-26
 
 ### Fix: „Quelldatei nicht mehr vorhanden“, obwohl MediaAssistant die Datei selbst verschoben hatte

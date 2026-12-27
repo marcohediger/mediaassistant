@@ -314,7 +314,7 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 | `backend/test_retry_file_lifecycle.py` | 110 Asserts: kompletter Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, immich+file-storage, error+warning, missing-file, stale-warning, stuck-state) | `docker exec mediaassistant-dev python /app/test_retry_file_lifecycle.py` |
 | `backend/test_testplan_final.py` | 51 Prüfungen: API/UI Smoke-Tests | `docker exec mediaassistant-dev python /app/test_testplan_final.py` |
 | `backend/test_ai_backends.py` | AI-Backend-Loadbalancer | `docker exec mediaassistant-dev python /app/test_ai_backends.py` |
-| `backend/test_startup_imports.py` | Startpfad importierbar, ExifTool ohne CVE-2026-151084 (Release-Vorstufe, auch am gebauten Image) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
+| `backend/test_startup_imports.py` | Startpfad importierbar, ExifTool ohne CVE-2026-151084, Pakete genau wie in `requirements.txt` (Release-Vorstufe, auch am gebauten Image) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
 | `backend/test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `docker exec mediaassistant-dev python /app/test_sets_migration.py [quelle]` |
 | `backend/test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz | `docker exec mediaassistant-dev python /app/test_fileops.py` |
 | `backend/test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, Antwort zu spät, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich, Start-Verdrahtung | `docker exec mediaassistant-dev python /app/test_fileops_immich.py` |
@@ -391,18 +391,33 @@ macht, hätte beide in einer Sekunde gefunden.
 
 ### Abhängigkeiten: nur bewusst anheben
 
-`backend/constraints.txt` hält die exakten Versionen **aller** Pakete im
-Image fest; das Dockerfile installiert mit `-c constraints.txt`.
-`requirements.txt` sagt, *was* die App braucht, `constraints.txt`, *welche
-Versionen* sie bekommt.
+`backend/requirements.txt` hält die exakten Versionen **aller** Pakete im
+Image fest, auch der indirekten; nur diese Datei installiert das Dockerfile.
+`requirements.in` sagt, *was* die App braucht, `requirements.txt`, *welche
+Versionen* sie bekommt (bis 3.11.10 hiessen sie `requirements.txt` und
+`constraints.txt`).
 
-Ohne diese Datei zog jeder Build die neuesten Releases. v2.32.24 bekam so
+Ohne feste Versionen zog jeder Build die neuesten Releases. v2.32.24 bekam so
 SQLAlchemy 2.1, das `greenlet` nicht mehr mitinstalliert — das Image
 startete nicht, obwohl der Code nur im Setup-Router geändert war.
 
-**Upgrade:** Version in `constraints.txt` ändern, Image bauen, am gebauten
-Image `test_startup_imports.py` und die E2E-Suite laufen lassen, dann
-releasen. Nie `constraints.txt` weglassen, um „schnell" zu bauen.
+**Upgrade:** Version in `requirements.txt` ändern, Dev-Container neu bauen
+(`docker compose -f docker-compose.dev.yml up -d --build`), am gebauten Image
+`test_startup_imports.py` (vergleicht die Liste mit dem Installierten) und die
+E2E-Suite laufen lassen, dann releasen. Ein neues Paket kommt in beide Dateien,
+in `requirements.txt` samt allem, was es mitbringt.
+
+**Sicherheits-Scan auf Gitea.** Ein Ablauf der Gitea-Instanz (`security.yaml`,
+liegt nicht in diesem Repo) prüft jeden Push: Geheimnisse, Code, Pakete,
+Dockerfile. Funde (⚠️) lassen ihn grün, „NICHT GEPRÜFT“ (❌) macht ihn rot, zum
+Beispiel wegen eines Pakets ohne `==`. Nach jedem Release das Protokoll lesen,
+neue Paketfunde beheben. Bekannt und geprüft: Formulare ohne CSRF-Token (das
+Sitzungs-Cookie ist `SameSite=Lax`), Container als root (Schreibrechte auf den
+NAS-Ordnern).
+
+**GitHub-Actions** in `docker-publish.yml` stehen auf einem Commit, die Version
+als Kommentar dahinter; beim Anheben beides ändern. Der Build läuft nur auf
+GitHub, auf Gitea wird er übersprungen.
 
 **ExifTool** kommt seit 3.11.5 als festes Paket (Debian sid, mit Prüfsumme) ins
 Image, nicht aus trixie: CVE-2026-151084. Neuere Version: Datei und SHA-1 unter

@@ -1,13 +1,49 @@
-fastapi>=0.115
-uvicorn[standard]>=0.34
-sqlalchemy[asyncio]>=2.0  # [asyncio] pulls in greenlet; SQLAlchemy 2.1 no longer does on its own
-aiosqlite>=0.20
-jinja2>=3.1
-python-multipart>=0.0.9
-cryptography>=43.0
-httpx>=0.27
-imagehash>=4.3
-Pillow>=10.0
-pillow-heif>=0.18
-authlib>=1.9.2  # 1.9.0 fixes CVE-2026-96760 (JWS signature bypass), 1.9.2 the ID-JAG scope advisory
-itsdangerous>=2.1
+# Exact versions of every package in the image, direct and indirect.
+# requirements.in says what the app needs, this file which versions it gets.
+# Without fixed versions every build resolved the newest releases: v2.32.24
+# pulled SQLAlchemy 2.1, which no longer installs greenlet, and the image
+# could not start. The security scan on Gitea reads this file as well and
+# reports "not checked" for a package without ==.
+#
+# To upgrade: change a version here, build, run test_startup_imports.py (it
+# compares this file with what is installed) and the E2E suite, then release.
+aiosqlite==0.22.1
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.14.2
+Authlib==1.9.2
+certifi==2026.10.19
+cffi==2.1.1
+click==8.5.0
+cryptography==50.0.1
+fastapi==0.141.1
+greenlet==3.5.5
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.8.0
+httpx==0.28.1
+idna==3.19
+ImageHash==4.3.2
+itsdangerous==2.2.0
+Jinja2==3.1.6
+joserfc==1.8.0
+MarkupSafe==3.0.3
+numpy==2.5.2
+pillow==13.0.0
+pillow_heif==1.6.0
+pycparser==3.0
+pydantic==2.13.5
+pydantic_core==2.46.5
+python-dotenv==1.2.3
+python-multipart==0.0.32
+PyWavelets==1.9.0
+PyYAML==6.0.3
+scipy==1.18.1
+SQLAlchemy==2.0.52
+starlette==1.6.0
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+uvicorn==0.52.4
+uvloop==0.22.1
+watchfiles==1.2.0
+websockets==17.1

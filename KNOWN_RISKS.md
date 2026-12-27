@@ -588,11 +588,13 @@ Startpfad selbst nie. Ein Test, der `start_filewatcher` wirklich
 aufruft, hätte das in einer Sekunde gefunden.
 
 ### S-8 — Unfixierte Abhängigkeiten — ✅ festgenagelt (v2.32.25)
-**Datei:** `backend/requirements.txt`, `backend/constraints.txt`
+**Datei:** `backend/requirements.txt`, `backend/requirements.in`
 
 `requirements.txt` gab nur Untergrenzen vor; jeder Build zog die neuesten
 Releases. v2.32.24 bekam SQLAlchemy 2.1 ohne `greenlet` und startete
-nicht. Seit v2.32.25 legt `constraints.txt` jede Version fest. Aufgefallen
+nicht. Seit v2.32.25 ist jede Version festgelegt, seit v3.11.11 in
+`requirements.txt` selbst (vorher `constraints.txt`), damit auch der
+Sicherheits-Scan auf Gitea die echten Versionen prüft. Aufgefallen
 ist es am Startpfad-Test des veröffentlichten Images (S-5) — vor dem
 Update der Produktion.
 

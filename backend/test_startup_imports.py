@@ -6,7 +6,11 @@ none of them imported the startup path. This one does nothing else.
 
     docker exec mediaassistant-dev python /app/test_startup_imports.py
 """
+import os
+import re
 import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def main() -> int:
@@ -41,13 +45,38 @@ def main() -> int:
         found = tuple(int(x) for x in out.split("."))
         assert not (13, 20) <= found < (13, 68), f"ExifTool {out}: CVE-2026-151084, ab 13.68 behoben"
 
+    def packages():
+        from importlib.metadata import distributions
+
+        def norm(name):
+            return re.sub(r"[-_.]+", "-", name).lower()
+
+        def lines(name):
+            with open(os.path.join(HERE, name)) as f:
+                return [x for x in (line.split("#")[0].strip() for line in f) if x]
+
+        fixed = {}
+        for line in lines("requirements.txt"):
+            m = re.fullmatch(r"([A-Za-z0-9._-]+)==([A-Za-z0-9.+!]+)", line)
+            assert m, f"ohne feste Version: {line}"
+            fixed[norm(m[1])] = m[2]
+        needed = {norm(re.match(r"[A-Za-z0-9._-]+", line)[0]) for line in lines("requirements.in")}
+        assert needed <= set(fixed), f"fehlt in requirements.txt: {sorted(needed - set(fixed))}"
+        installed = {norm(d.metadata["Name"]): d.version for d in distributions()}
+        for tool in ("pip", "setuptools", "wheel"):  # part of the Python image
+            installed.pop(tool, None)
+        other = sorted(f"{n} {fixed.get(n)} / {installed.get(n)}"
+                       for n in set(fixed) | set(installed) if fixed.get(n) != installed.get(n))
+        assert not other, f"requirements.txt / installiert: {other}"
+
     check("version.py liefert VERSION und VERSION_DATE", version)
     check("main.py importiert und registriert Routen", app)
     check("pipeline importiert", pipeline)
     check("filewatcher importiert", watcher)
     check("ExifTool führt keinen Code aus Bildern aus (CVE-2026-151084)", exiftool)
+    check("Pakete: alle mit fester Version, genau so installiert", packages)
 
-    print(f"\n{5 - len(failed)}/5 bestanden")
+    print(f"\n{6 - len(failed)}/6 bestanden")
     return 1 if failed else 0
 
 
