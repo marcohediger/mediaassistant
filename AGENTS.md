@@ -310,13 +310,13 @@ PUT /api/jobs/metadataExtraction  {"command": "start"}
 
 | File | Was | Aufruf |
 |---|---|---|
-| `backend/test_duplicate_fix.py` | 28 Tests: Duplikat-Fix #38 + Race-Conditions + zirkuläre Duplikate | `docker exec mediaassistant-dev python /app/test_duplicate_fix.py` |
+| `backend/test_duplicate_fix.py` | 33 Tests: Duplikat-Fix #38 + Race-Conditions + zirkuläre Duplikate, zwölf gleiche Dateien im selben Moment | `docker exec mediaassistant-dev python /app/test_duplicate_fix.py` |
 | `backend/test_retry_file_lifecycle.py` | 110 Asserts: kompletter Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, immich+file-storage, error+warning, missing-file, stale-warning, stuck-state) | `docker exec mediaassistant-dev python /app/test_retry_file_lifecycle.py` |
 | `backend/test_testplan_final.py` | 51 Prüfungen: API/UI Smoke-Tests | `docker exec mediaassistant-dev python /app/test_testplan_final.py` |
 | `backend/test_ai_backends.py` | AI-Backend-Loadbalancer | `docker exec mediaassistant-dev python /app/test_ai_backends.py` |
 | `backend/test_startup_imports.py` | Startpfad importierbar, ExifTool ohne CVE-2026-151084, Pakete genau wie in `requirements.txt` (Release-Vorstufe, auch am gebauten Image) | `docker exec mediaassistant-dev python /app/test_startup_imports.py` |
 | `backend/test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `docker exec mediaassistant-dev python /app/test_sets_migration.py [quelle]` |
-| `backend/test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz | `docker exec mediaassistant-dev python /app/test_fileops.py` |
+| `backend/test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, gleiche Dateien gleichzeitig an denselben Ort, Abgleich nach Absturz | `docker exec mediaassistant-dev python /app/test_fileops.py` |
 | `backend/test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, Antwort zu spät, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich, Start-Verdrahtung | `docker exec mediaassistant-dev python /app/test_fileops_immich.py` |
 | `backend/test_immich_trash.py` | Immich-3.x-Papierkorb: in den Papierkorb statt löschen, wiederherstellen, Zustand erkennen, Upload einer Datei im Papierkorb | `docker exec mediaassistant-dev python /app/test_immich_trash.py` |
 | `backend/test_history_view.py` | `job_view.module_blocks`, Verlauf, Exemplare, `/api/history/*`, Wiederherstellen, Bestandsprüfung, Zurück-Link | `docker exec mediaassistant-dev python /app/test_history_view.py` |
@@ -470,6 +470,7 @@ echte DB) und verifiziert das Endergebnis:
 | **US-45: Antwort von Immich zu spät** | Behaltenes Duplikat ersetzt ein Bild, Immich antwortet erst nach dem Schreiben, MediaAssistant gibt auf → Job auf Fehler, das Bild liegt trotzdem in Immich → Retry: an der Prüfsumme erkannt, gehört dem Job, das alte im Papierkorb; neues Bild: MediaAssistant wartet, Job fertig, einmal übertragen |
 | **US-46: Ein Wort, das auch ein Ort ist** | Zwei Fotos durch die Pipeline: eines mit KI-Tag „Wald“ von anderswo, eines aus dem Ort dieses Namens → „Schreibweisen zusammenführen“ lässt dem ersten sein Wort; der Zustand von 3.11.8 nachgestellt → „Falsche Orte korrigieren“ nimmt den falschen Ort weg, setzt das Wort zurück, auch nach neuem Einlesen der Sidecar |
 | **US-47: Hängender Job, Datei schon verschoben** | Foto bzw. Video durch die Pipeline, die in IA-08 (Immich, Ablage, Retry im direkten Modus), IA-10 bzw. nach dem Verschieben in den Duplikat-Ordner hängen bleibt → der Watchdog stellt den Job zurück statt auf Fehler, er läuft zu Ende: ein Bild in Immich, Tags und Album da, Duplikat einmal im Duplikat-Ordner; Datei wirklich weg → Fehler wie bisher |
+| **US-48: Gleiche Dateien gleichzeitig** | Drei gleiche Bilder aus drei Ordnern, zwei ähnliche Bilder bzw. zwei ähnliche Videos im selben Moment durch IA-02, das Verschieben dauert → genau eines wird abgelegt, die anderen sind seine Duplikate (nie im Kreis), eine Gruppe auf der Duplikat-Seite; eine spätere Kopie findet das abgelegte |
 | **US-32: Modell, das denkt** | Backend mit denkendem Modell gespeichert → Prüfung schaltet das Nachdenken ab (`reasoning_effort: none`) → Foto läuft durch IA-05 |
 | **US-31: Ein KI-Backend fällt aus** | Backend 1 antwortet nicht, Backend 2 ist das eingestellte → Foto läuft durch, IA-05 von Backend 2, Pipeline hält nie an, Log nennt Backend 1 |
 | **US-29: Fehler quittieren** | Auswahl bzw. „Alle Treffer“ quittiert → Dashboard zählt weniger, Filter „Fehler“ ohne, „Quittiert“ mit ihnen, Job sonst unverändert; aufheben (Leiste, Job-Seite); Retry scheitert erneut → wieder offen |
@@ -661,6 +662,13 @@ Vor jeder kritischen Status-Transition (`queued → processing`,
 `error → processing`) wird ein atomic SQL `UPDATE … WHERE status=?`
 gemacht und `rowcount` geprüft. Genau ein Aufrufer gewinnt. Das
 ist die einzige Race-Defense — nicht aushebeln.
+
+### Original und Duplikat: eine Entscheidung (ab 3.11.12)
+Ein Job in `processing` darf Original sein. Dass er selbst gerade Duplikat
+wird, steht erst nach dem Verschieben in der Datenbank. `_claim_original`
+(IA-02) wählt deshalb unter einer Sperre und merkt die Entscheidung im Lauf
+(`pipeline.note_duplicate_of`). **Jeder neue Weg, auf dem IA-02 ein Duplikat
+erkennt, geht über `_become_duplicate`**, nie direkt über `_handle_duplicate`.
 
 ### Finalizer (IA-09/10/11)
 Laufen immer, auch nach Critical-Failure. Heißt: dein neuer
@@ -966,6 +974,7 @@ Mantra:
 | SSO-Anmeldung führt zurück auf die Anmeldeseite | SSO-Server auf demselben ausgelasteten NAS, Antwort nach 33 bis über 90 s; MediaAssistant gab nach 5 s auf (Standard von httpx) und sagte nichts | v3.11.8 |
 | `MA-2026-4005`, `-53750` und rund 6400 Zuordnungen | „Schreibweisen zusammenführen“ hielt ein normales Tag für einen Ort, sobald genau ein Ort gleich hiess („Wald“, „Stadt“); der Vorschlag war angehakt | v3.11.9 |
 | `MA-2026-111051`, `-111053`, `-111323`, `-111330` | NAS ausgelastet, Schritte über 15 min: Der Watchdog prüfte nur, ob die Datei an `original_path` liegt, und meldete Jobs als Fehler, deren Datei MediaAssistant selbst schon nach Immich, in den Papierkorb oder in den Duplikat-Ordner verschoben hatte | v3.11.10 |
+| `MA-2026-125015` / `-125016` und fünf weitere Paare | Gleiche Dateien gleichzeitig in IA-02: jede nahm die andere als Original, solange deren Datei noch auf dem Weg in den Duplikat-Ordner war; keine wurde abgelegt | v3.11.12 |
 | `MA-2026-92394` / `-92401` und 70 weitere | Zwei Spender teilten sich eine Datei im Duplikat-Ordner (gleicher Name, gleicher Inhalt, zusammengelegt); beim Auflösen hielten sie sich gegenseitig die Datei, beide Jobs gelöscht, die Datei blieb ohne Job liegen | v3.10.1 |
 
 Weitere Details siehe `CHANGELOG.md`.

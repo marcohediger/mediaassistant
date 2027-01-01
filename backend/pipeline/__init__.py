@@ -92,6 +92,19 @@ def _unmark_step(job_id: int, step_code: str) -> None:
     if info is not None:
         (info.get("steps") or {}).pop(step_code, None)
 
+
+def note_duplicate_of(job_id: int, original_id: int | None) -> None:
+    """IA-02 has settled: the running job becomes a duplicate of this one
+    (None: it does not). Gone with the run (step_ia02 _claim_original)."""
+    info = _ACTIVE_RUNS.get(job_id)
+    if info is not None:
+        info["duplicate_of"] = original_id
+
+
+def duplicate_of(job_id: int) -> int | None:
+    return (_ACTIVE_RUNS.get(job_id) or {}).get("duplicate_of")
+
+
 STEPS = [
     ("IA-01", step_ia01_exif.execute),
     ("IA-02", step_ia02_duplicates.execute),

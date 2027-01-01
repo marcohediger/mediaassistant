@@ -28,16 +28,16 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 
 | Skript | Was | Teile / Argumente |
 |---|---|---|
-| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-45 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
+| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-48 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
 | `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen; ExifTool ohne CVE-2026-151084; Pakete genau wie in `requirements.txt` (auch am gebauten Image) | — |
-| `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate (Abschnitt 13) | — |
+| `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate, gleiche Dateien gleichzeitig (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
 | `test_testplan_final.py` | API/UI-Smoke-Tests zu den Abschnitten 1–12 | — |
 | `test_ai_backends.py` | KI-Loadbalancer | — |
 | `test_ai_key.py` | KI-Backends über die OpenAI-Schnittstelle: API-Key, Modelle prüfen, Ausfallsicherung | `K C F` |
 | `test_sets_migration.py` | Migration in Sets auf Kopien (Dev, Live-Kopie, `neu`, `mehrfach:<db>`) | `[quelle]` |
 | `test_sets_e2e.py` | Verarbeitungs-Sets: Scan, zwei Sets (S-US11), Immich nur einreihen (S-US12), Neustart während Immich-Job (S-US13) | — |
-| `test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, Abgleich nach Absturz und vor dem nächsten Lauf | — |
+| `test_fileops.py` | `fileops` lokal: Protokoll, Register, Papierkorb, nichts überschreiben, gleiche Dateien gleichzeitig an denselben Ort, Abgleich nach Absturz und vor dem nächsten Lauf | — |
 | `test_fileops_immich.py` | `fileops` gegen echtes Immich: Upload, späte Antwort, geteilte Assets, Papierkorb, Wiederherstellen, Ersetzen, Abgleich | — |
 | `test_immich_trash.py` | Papierkorb von Immich 3.x: statt löschen, wiederherstellen, Zustand, Upload einer Datei im Papierkorb | — |
 | `test_no_direct_file_ops.py` | Wächter: keine destruktive Dateioperation ausserhalb von `fileops.py` | — |
@@ -1085,6 +1085,7 @@ Neustart der App mit Jobs in `status='processing'` (z.B. nach Crash).
 | N7.5 | run_pipeline auf done/processing-Job (Idempotenz-Check) | no-op | ✅ `test_duplicate_fix.py` Test 6 |
 | N7.6 | ~~Bulk-Retry-All triggert 30+ parallele Pipeline-Tasks~~ | entfällt: Retry-All reiht nur ein, gleichzeitig laufen höchstens `resources.max_jobs()` Jobs | — |
 | N7.7 | Ausführung nach Abhängigkeiten: IA-03 neben IA-04, Betriebsmittel-Grenzen, kein Modul läuft doppelt | Grenzen eingehalten, kein doppelter Lauf | ✅ US-18, US-19, US-20, `test_executor.py` |
+| N7.8 | Gleiche bzw. ähnliche Dateien im selben Moment in IA-02, Verschieben dauert | genau eine wird abgelegt, die anderen sind ihre Duplikate, kein Kreis; scheitert das Verschieben, bleibt der Job Original; ein Register-Eintrag für die gemeinsame Datei | ✅ US-48, `test_duplicate_fix.py` Tests 10+11, `test_fileops.py` |
 
 ### Test-Matrix: Retry-Job (Entry 4)
 
@@ -1211,7 +1212,7 @@ Coverage-Stand pro Test-Funktion siehe `TESTRESULTS.md`.
 | Normal: Modul-Variationen (N4.1–N4.8) | 8 | (offen außer N4.6 = Default) |
 | Normal: Spezielle Outcomes (N5.1–N5.8) | 8 | `test_duplicate_fix.py` (N5.1–N5.3), `test_sets_e2e.py` (N5.4–N5.6), US-23 … US-27, US-37 |
 | Normal: Startup-Resume (N6.1–N6.3) | 3 | `test_sets_e2e.py` (N6.1), Rest offen |
-| Normal: Concurrency (N7.1–N7.7) | 7 | `test_duplicate_fix.py` Tests 5–8, `test_testplan_final.py` Sektion 12, US-18 … US-20 |
+| Normal: Concurrency (N7.1–N7.8) | 8 | `test_duplicate_fix.py` Tests 5–8, 10, 11, `test_testplan_final.py` Sektion 12, US-18 … US-20, US-48 |
 | Retry-Job, Warnungs-Retry (R1–R4) | 4 | `test_retry_file_lifecycle.py` |
 | Retry-Job, Error-Retry (R5–R11) | 7 | `test_retry_file_lifecycle.py` (R5, R6, R10, R11), R7–R9 offen |
 | Retry-Job, Immich-Poller-Source (R12–R14) | 3 | (offen) |
@@ -1310,3 +1311,4 @@ Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 | US-45 | Immich antwortet beim Upload zu spät | Ersetzen gibt auf → Fehler, Bild trotzdem in Immich → Retry erkennt es an der Prüfsumme, gehört dem Job, altes Bild im Papierkorb; neues Bild: MediaAssistant wartet, einmal übertragen |
 | US-46 | Ein Wort, das auch ein Ort ist | „Schreibweisen zusammenführen“ lässt dem Bild von anderswo sein Wort; falscher Ort von 3.11.8 → „Falsche Orte korrigieren“ entfernt ihn und setzt das Wort zurück |
 | US-47 | Hängender Job, Datei schon verschoben | Hänger in IA-08 (Immich, Ablage, Retry direkt), IA-10, IA-02 bzw. Video nach IA-04 → zurück in die Warteschlange, läuft zu Ende, nichts doppelt, keine Datei verloren; Datei wirklich weg → Fehler |
+| US-48 | Gleiche Dateien gleichzeitig | Drei gleiche Bilder, zwei ähnliche Bilder, zwei ähnliche Videos im selben Moment in der Duplikat-Prüfung, Verschieben verzögert → genau eines abgelegt, die anderen seine Duplikate, eine Gruppe auf der Seite; spätere Kopie → Duplikat des abgelegten; keine Datei verloren |

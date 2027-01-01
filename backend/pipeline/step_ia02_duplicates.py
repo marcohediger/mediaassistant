@@ -25,6 +25,17 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tiff", ".tif", 
 RAW_EXTENSIONS = {".dng", ".cr2", ".nef", ".arw"}
 
 
+# Jobs that can be the original of a duplicate. A job in 'duplicate' status is
+# itself a copy — never use it as the "original". This prevents circular
+# references on retry: job A was done, poller created duplicate B of A, then
+# retrying A would match B and mark A as duplicate of its own duplicate.
+# Also excluded: 'orphan', 'queued', 'deleted', 'resolving', 'skipped'.
+_ORIGINAL_STATES = ("done", "review", "processing", "error")
+
+# Held while a job settles on its original (_claim_original).
+_claim_lock = asyncio.Lock()
+
+
 # Format quality preference for duplicate resolution.
 # Higher = preferred as original. RAW > HEIC > TIFF > JPEG > others.
 _FORMAT_SCORE = {
@@ -185,6 +196,59 @@ async def _file_exists(job_entry) -> bool:
             AssetRef.location == location, AssetRef.job_id == job_entry.id))).first() is not None
 
 
+async def _claim_original(job, candidate) -> bool:
+    """Settle on `candidate` as the original of `job` — False if it is on its
+    way to become a duplicate itself. Its status says so only when its file
+    has arrived in the duplicate folder, which takes many seconds on a busy
+    disk. Without this, two equal files processed at the same moment became
+    duplicates of each other and none was filed (live MA-2026-125015 /
+    -125016). One job settles at a time, so the first one is the duplicate
+    and the other goes on. The note goes with the job's run, after its status
+    is committed: whoever finds no note reads the committed status."""
+    import pipeline
+    from database import async_session
+    async with _claim_lock:
+        if pipeline.duplicate_of(candidate.id) is not None:
+            return False
+        async with async_session() as session:
+            status = (await session.execute(
+                select(Job.status).where(Job.id == candidate.id))).scalar_one_or_none()
+        if status not in _ORIGINAL_STATES:
+            return False
+        pipeline.note_duplicate_of(job.id, candidate.id)
+        return True
+
+
+async def _become_duplicate(job, session, candidate, match_type: str, distance: int = 0) -> dict | None:
+    """Make `job` a duplicate of `candidate`; the IA-02 result, or None if
+    `candidate` cannot be the original (no file, or a duplicate itself)."""
+    if not await _file_exists(candidate):
+        # Likely because it is being retried right now (path in transition
+        # from /library/error to /app/data/reprocess) or the user deleted the
+        # file manually. Operational noise, not a real issue → DEBUG-level
+        # only, not the system_logs WARNING level that surfaces in the UI.
+        _orphan_logger.debug("Orphan candidate %s for job %s: file missing at %s",
+                             candidate.debug_key, job.debug_key, candidate.target_path or candidate.original_path)
+        return None
+    if not await _claim_original(job, candidate):
+        return None
+    try:
+        folder = await _handle_duplicate(job, session, candidate, match_type, distance)
+    except BaseException:
+        if job.status != "duplicate":
+            # The job goes on as an original (or stops): others may match it.
+            import pipeline
+            pipeline.note_duplicate_of(job.id, None)
+        raise
+    return {
+        "status": "duplicate",
+        "match_type": match_type,
+        **({"phash_distance": distance} if match_type == "similar" else {}),
+        "original_debug_key": candidate.debug_key,
+        "original_path": candidate.target_path or candidate.original_path,
+        **folder,
+    }
+
 
 async def execute(job, session) -> dict:
     """IA-02: Duplikat-Erkennung — SHA256 (exakt) + pHash (ähnlich)."""
@@ -202,35 +266,14 @@ async def execute(job, session) -> dict:
             select(Job).where(
                 Job.file_hash == file_hash,
                 Job.id != job.id,
-                # A job in 'duplicate' status is itself a copy — never use
-                # it as the "original" for dedup. This prevents circular
-                # references on retry: job A was done, poller created
-                # duplicate B of A, then retrying A would match B and
-                # mark A as duplicate of its own duplicate.
-                Job.status.in_(("done", "review", "processing", "error")),  # excludes 'duplicate', 'orphan', 'queued', 'deleted', 'skipped'
+                Job.status.in_(_ORIGINAL_STATES),
             ).limit(10)
         )
         candidates = result.scalars().all()
         for existing in candidates:
-            if await _file_exists(existing):
-                folder = await _handle_duplicate(job, session, existing, "exact", 0)
-                return {
-                    "status": "duplicate",
-                    "match_type": "exact",
-                    "original_debug_key": existing.debug_key,
-                    "original_path": existing.target_path or existing.original_path,
-                    **folder,
-                }
-            # File missing — likely because it's currently being retried
-            # (path in transition from /library/error to /app/data/reprocess)
-            # or the user manually deleted it. Operational noise, not a real
-            # issue → DEBUG-level only, not the system_logs WARNING level
-            # that surfaces in the UI.
-            _orphan_logger.debug(
-                "Orphan candidate %s for job %s: file missing at %s",
-                existing.debug_key, job.debug_key,
-                existing.target_path or existing.original_path,
-            )
+            found = await _become_duplicate(job, session, existing, "exact")
+            if found:
+                return found
 
     # --- Stage 1.5: JPG+RAW Paar-Erkennung ---
     # Wenn raw_jpg_keep_both=True → beide Dateien unabhängig verarbeiten (kein Duplikat)
@@ -248,7 +291,7 @@ async def execute(job, session) -> dict:
             result = await session.execute(
                 select(Job).where(
                     Job.id != job.id,
-                    Job.status.in_(("done", "review", "processing", "error")),  # excludes 'duplicate', 'orphan', 'queued', 'deleted', 'skipped'
+                    Job.status.in_(_ORIGINAL_STATES),
                     Job.filename.like(f"{basename}.%"),
                 )
             )
@@ -256,15 +299,9 @@ async def execute(job, session) -> dict:
                 cand_ext = os.path.splitext(candidate.filename)[1].lower()
                 # JPG sucht RAW-Partner und umgekehrt
                 if (is_jpg and cand_ext in RAW_EXTENSIONS) or (is_raw and cand_ext in jpg_exts):
-                    if await _file_exists(candidate):
-                        folder = await _handle_duplicate(job, session, candidate, "raw_jpg_pair", 0)
-                        return {
-                            "status": "duplicate",
-                            "match_type": "raw_jpg_pair",
-                            "original_debug_key": candidate.debug_key,
-                            "original_path": candidate.target_path or candidate.original_path,
-                            **folder,
-                        }
+                    found = await _become_duplicate(job, session, candidate, "raw_jpg_pair")
+                    if found:
+                        return found
 
     # --- Stage 2: Perceptual hash (pHash) similarity ---
     phash_str = await asyncio.to_thread(_compute_phash, image_path)
@@ -292,7 +329,7 @@ async def execute(job, session) -> dict:
                 select(Job.id, Job.phash, Job.debug_key, Job.target_path, Job.original_path, Job.immich_asset_id, Job.filename).where(
                     Job.phash.isnot(None),
                     Job.id != job.id,
-                    Job.status.in_(("done", "review", "processing", "error")),  # excludes 'duplicate', 'orphan', 'queued', 'deleted', 'skipped'
+                    Job.status.in_(_ORIGINAL_STATES),
                 ).offset(offset).limit(BATCH_SIZE)
             )
             rows = result.all()
@@ -315,23 +352,10 @@ async def execute(job, session) -> dict:
 
                     # Load full Job object only for the match
                     candidate = await session.get(Job, row.id)
-                    if candidate and await _file_exists(candidate):
-                        folder = await _handle_duplicate(job, session, candidate, "similar", distance)
-                        found_duplicate = {
-                            "status": "duplicate",
-                            "match_type": "similar",
-                            "phash_distance": distance,
-                            "original_debug_key": candidate.debug_key,
-                            "original_path": candidate.target_path or candidate.original_path,
-                            **folder,
-                        }
-                        break
-                    elif candidate:
-                        _orphan_logger.debug(
-                            "Orphan pHash candidate %s for job %s: file missing at %s",
-                            candidate.debug_key, job.debug_key,
-                            candidate.target_path or candidate.original_path,
-                        )
+                    if candidate:
+                        found_duplicate = await _become_duplicate(job, session, candidate, "similar", distance)
+                        if found_duplicate:
+                            break
 
             offset += BATCH_SIZE
 
@@ -384,7 +408,7 @@ async def execute_video_phash(job, session) -> dict | None:
             select(Job.id, Job.phash, Job.debug_key, Job.target_path, Job.original_path, Job.immich_asset_id, Job.filename).where(
                 Job.phash.isnot(None),
                 Job.id != job.id,
-                Job.status.in_(("done", "review", "processing", "error")),  # excludes 'duplicate', 'orphan', 'queued', 'deleted', 'skipped'
+                Job.status.in_(_ORIGINAL_STATES),
             ).offset(offset).limit(BATCH_SIZE)
         )
         rows = result.all()
@@ -405,16 +429,10 @@ async def execute_video_phash(job, session) -> dict | None:
                     continue
 
                 candidate = await session.get(Job, row.id)
-                if candidate and await _file_exists(candidate):
-                    folder = await _handle_duplicate(job, session, candidate, "similar", distance)
-                    return {
-                        "status": "duplicate",
-                        "match_type": "similar",
-                        "phash_distance": distance,
-                        "original_debug_key": candidate.debug_key,
-                        "original_path": candidate.target_path or candidate.original_path,
-                        **folder,
-                    }
+                if candidate:
+                    found = await _become_duplicate(job, session, candidate, "similar", distance)
+                    if found:
+                        return found
 
         offset += BATCH_SIZE
 

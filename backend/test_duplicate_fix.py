@@ -672,6 +672,111 @@ async def test_retry_not_circular_duplicate():
 
 
 # ─────────────────────────────────────────────
+# Tests 10/11: gleiche Dateien im selben Moment (v3.11.12, US-48)
+# ─────────────────────────────────────────────
+async def _same_file_jobs(tag, count):
+    """`count` jobs in processing, each with its own byte-identical file."""
+    folder = f"/app/data/__{tag.lower()}"
+    content = f"{tag}-same-content".encode()
+    ids = []
+    async with async_session() as session:
+        for n in range(count):
+            path = f"{folder}/{n}/same.jpg"
+            digest = create_test_image(path, content)
+            job = Job(filename="same.jpg", original_path=path, debug_key=f"{tag}-{n:02d}", status="processing",
+                      file_hash=digest, use_immich=False, dry_run=False, folder_tags=False)
+            session.add(job)
+            await session.flush()
+            ids.append(job.id)
+        await session.commit()
+    return folder, ids
+
+
+async def _check_duplicates(job_id):
+    """IA-02 of one job the way the executor calls it: own session, commit
+    of its result, inside a registered run."""
+    import pipeline
+    from pipeline.step_ia02_duplicates import execute as ia02_execute
+    async with pipeline._running(job_id, "pipeline"), async_session() as session:
+        job = await session.get(Job, job_id)
+        result = await ia02_execute(job, session)
+        await session.commit()
+        return result
+
+
+async def _remove_same_file_jobs(folder, ids):
+    from test_support.invariants import delete_test_jobs
+    for path in await delete_test_jobs(ids, prefixes=[folder]):
+        for p in (path, path + ".log"):
+            if os.path.isfile(p):
+                os.remove(p)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+async def test_many_equal_files_at_once():
+    """Twelve equal files decide at the same moment, each move into the
+    duplicate folder takes a different time: one stays, the others are its
+    duplicates — directly or through each other, never in a circle."""
+    print("\n🧪 Test 10: Zwölf gleiche Dateien im selben Moment (v3.11.12)")
+    import random
+    import fileops
+    tag = f"SAME-{datetime.now().timestamp():.0f}"
+    folder, ids = await _same_file_jobs(tag, 12)
+    real_move = fileops.move
+
+    async def slow_move(*args, **kwargs):
+        await asyncio.sleep(random.uniform(0.05, 0.6))
+        return await real_move(*args, **kwargs)
+    try:
+        with patch.object(fileops, "move", slow_move):
+            results = await asyncio.gather(*(_check_duplicates(jid) for jid in ids))
+        link = {f"{tag}-{n:02d}": r.get("original_debug_key") for n, r in enumerate(results)}
+        kept = [key for key, original in link.items() if original is None]
+        ends = set()
+        for key in link:
+            seen = set()
+            while key not in seen and link[key]:
+                seen.add(key)
+                key = link[key]
+            ends.add(key)
+        report("genau eine der zwölf bleibt", len(kept) == 1, f"bleibt: {kept}")
+        report("jede andere führt zu ihr, kein Kreis", ends == set(kept), f"{link}")
+        async with async_session() as session:
+            states = sorted((await session.execute(select(Job.status).where(Job.id.in_(ids)))).scalars().all())
+        report("Status in der Datenbank: 11 Duplikate, eine in Arbeit",
+               states == ["duplicate"] * 11 + ["processing"], f"{states}")
+    finally:
+        await _remove_same_file_jobs(folder, ids)
+
+
+async def test_failed_move_is_no_duplicate():
+    """The move into the duplicate folder fails: the job goes on as an
+    original, so an equal file checked meanwhile is its duplicate."""
+    print("\n🧪 Test 11: Verschieben gescheitert → der Job gilt wieder als Original (v3.11.12)")
+    import fileops
+    import pipeline
+    from pipeline.step_ia02_duplicates import execute as ia02_execute
+    tag = f"SAMEF-{datetime.now().timestamp():.0f}"
+    folder, (first, second) = await _same_file_jobs(tag, 2)
+    try:
+        async with pipeline._running(first, "pipeline"), async_session() as session:
+            job = await session.get(Job, first)
+            failed = False
+            with patch.object(fileops, "move", AsyncMock(side_effect=fileops.FileOpError("disk full"))):
+                try:
+                    await ia02_execute(job, session)
+                except fileops.FileOpError:
+                    failed = True
+            await session.commit()
+            # its run goes on (IA-02 is not critical) while the second one is checked
+            result = await _check_duplicates(second)
+        report("erster Job: IA-02 scheitert, er bleibt in Arbeit", failed and job.status == "processing", job.status)
+        report("zweiter Job ist sein Duplikat", result.get("original_debug_key") == f"{tag}-00", f"{result}")
+    finally:
+        await _remove_same_file_jobs(folder, [first, second])
+
+
+# ─────────────────────────────────────────────
 async def main():
     global PASS, FAIL
     print("=" * 60)
@@ -715,6 +820,8 @@ async def main():
         (7, test_retry_job_blocks_parallel_run_pipeline),
         (8, test_parallel_retry_job_calls),
         (9, test_retry_not_circular_duplicate),
+        (10, test_many_equal_files_at_once),
+        (11, test_failed_move_is_no_duplicate),
     ):
         try:
             await fn()

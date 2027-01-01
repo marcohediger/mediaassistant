@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import false, func, or_, select, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 
@@ -504,6 +504,11 @@ async def _claim(session, job_id, kind, location, sha, size, notes: list, *,
     and becomes 'missing'. A row owned by another job gets a reference.
     """
     now = datetime.now()
+    # Take SQLite's write lock before looking (an update takes it even
+    # without a row): equal files of one name arriving at the same moment
+    # found nothing here, each, and the second insert failed.
+    await session.execute(update(FileCopy).where(false()).values(state=FileCopy.state)
+                          .execution_options(synchronize_session=False))
     existing = await _present_at(session, location)
     if existing is not None:
         if existing.sha256 is None or sha is None or existing.sha256 == sha:

@@ -41,6 +41,9 @@ Stories:
   US-43: Alte Ablage: Original eines Bilds in Immich erkannt und gelöscht, die anderen bleiben
   US-44: Duplikat-Seite nennt Dauer, Bildrate und weitere Angaben zweier ähnlicher Videos
   US-45: Immich antwortet beim Upload zu spät (grosses Video) -> Job fertig, Retry schickt nichts doppelt
+  US-46: Ein Wort, das auch ein Ort ist → „Schreibweisen zusammenführen“ lässt es, „Falsche Orte korrigieren“
+  US-47: Hängender Job, dessen Datei MediaAssistant schon verschoben hat → läuft zu Ende
+  US-48: Gleiche Dateien gleichzeitig verarbeitet → genau eine wird abgelegt, die anderen sind ihre Duplikate
 """
 import asyncio, contextlib, sys, os, time, shutil, random, hashlib, itertools
 sys.path.insert(0, "/app")
@@ -2867,6 +2870,174 @@ async def test_us47_hung_after_own_move():
             await config_manager.set("video.thumbnail_enabled", frames_before)
 
 
+# ══════════════════════════════════════════════════════════════
+# US-48: gleiche Dateien gleichzeitig verarbeitet
+# ══════════════════════════════════════════════════════════════
+class SlowDuplicateMove:
+    """A busy disk and a large database: the move into the duplicate folder
+    takes until another of these jobs has looked at its own candidate, and a
+    second more; with `similar` the search for similar pictures starts when
+    two jobs have stored their picture hash. So the jobs decide at the same
+    time in every run, not only now and then."""
+
+    def __init__(self, ids, *, similar=False):
+        self.ids, self.looked, self.met = set(ids), set(), asyncio.Event()
+        self.similar, self.hashed, self.both = similar, 0, asyncio.Event()
+
+    def __enter__(self):
+        import fileops
+        from config import config_manager
+        from pipeline import step_ia02_duplicates as ia02
+        self.saved = [(fileops, "move", fileops.move), (ia02, "_file_exists", ia02._file_exists),
+                      (config_manager, "get", config_manager.get)]
+        real_move, real_exists, real_get = (real for _owner, _name, real in self.saved)
+
+        async def file_exists(candidate):
+            found = await real_exists(candidate)
+            if candidate.id in self.ids:
+                self.looked.add(candidate.id)
+                if len(self.looked) > 1:
+                    self.met.set()
+            return found
+
+        async def move(*args, **kwargs):
+            if kwargs.get("actor") == "IA-02":
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.met.wait(), 30)
+                await asyncio.sleep(1)
+            return await real_move(*args, **kwargs)
+
+        async def get(key, *args, **kwargs):
+            if self.similar and key == "duplikat.phash_threshold":  # read right after the hash is stored
+                self.hashed += 1
+                if self.hashed > 1:
+                    self.both.set()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.both.wait(), 30)
+            return await real_get(key, *args, **kwargs)
+        fileops.move, ia02._file_exists, config_manager.get = move, file_exists, get
+        return self
+
+    def __exit__(self, *exc):
+        for owner, name, real in self.saved:
+            setattr(owner, name, real)
+
+
+async def test_us48_same_file_at_once():
+    """US-48: byte-identical or similar files processed at the same moment.
+    IA-02 takes a job in `processing` as the original; while its file was on
+    the way into the duplicate folder, the other job took this one as its
+    original. Both ended as duplicates of each other, none was filed (live
+    2026-12-08 … 2027-01-01, six pairs, e.g. MA-2026-125015 / -125016)."""
+    print("\n-- US-48: gleiche Dateien gleichzeitig -> genau eine wird abgelegt --")
+    import subprocess
+    import worker
+    from PIL import Image
+    from config import config_manager
+    from test_support.invariants import check_no_file_lost
+
+    async def at_once(tag, set_id, paths, *, immich=False, similar=False):
+        """Run one job per file at the same time; the jobs as they ended."""
+        ids = []
+        for n, path in enumerate(paths, 1):
+            CLEANUP_FILES.append(path)
+            ids.append(await insert_job(os.path.basename(path), path, f"E2E-US48{tag}{n}-{TS}", status="queued",
+                                        use_immich=immich, set_id=set_id, source_inbox_path=INBOX,
+                                        file_hash=sha256(path)))
+        with SlowDuplicateMove(ids, similar=similar) as slow:
+            await asyncio.gather(*(worker._run_job(jid, "us48", f"us48-{jid}") for jid in ids))
+        jobs = [await get_job(jid) for jid in ids]
+        CLEANUP_ASSETS.extend(j.immich_asset_id for j in jobs if j.immich_asset_id)
+        return jobs, slow.met.is_set()
+
+    def original_of(job):
+        return ((job.step_result or {}).get("IA-02") or {}).get("original_debug_key")
+
+    def leads_to(job, jobs):
+        """Follow "duplicate of" to the job that is none (None: a circle)."""
+        by_key, seen = {j.debug_key: j for j in jobs}, set()
+        while job is not None and job.status == "duplicate" and job.debug_key not in seen:
+            seen.add(job.debug_key)
+            job = by_key.get(original_of(job))
+        return job if job is not None and job.status != "duplicate" else None
+
+    def verdict(jobs):
+        filed = [j for j in jobs if j.status in ("done", "review")]  # review: no sorting rule matched
+        ok = (len(filed) == 1 and all(j.status == "duplicate" and leads_to(j, jobs) is filed[0]
+                                      and os.path.isfile(j.target_path or "") for j in jobs if j is not filed[0]))
+        return ok, " | ".join(f"{j.debug_key} {j.status} von {original_of(j)}" for j in jobs)
+
+    frames_before = await config_manager.get("video.thumbnail_enabled", False)
+    async with RerunStage():
+        try:
+            await config_manager.set("video.thumbnail_enabled", True)
+            set_id = await e2e_set("us48", target_mode="immich", write_mode="sidecar")
+            lib_id = await e2e_set("us48l", target_mode="library", write_mode="sidecar")
+            with replaced_step("IA-05", ai_stand_in()):
+                # 1. Three byte-identical files from three folders
+                same = []
+                for sub in ("Reise", "Diashow", "Sicherung"):
+                    os.makedirs(f"{INBOX}/us48 {sub}", exist_ok=True)
+                    same.append(f"{INBOX}/us48 {sub}/__e2e_us48_{TS}.jpg")
+                noise_jpg(same[0])
+                for path in same[1:]:
+                    shutil.copy2(same[0], path)
+                exact, met = await at_once("a", set_id, same, immich=True)
+                ok, text = verdict(exact)
+                check("US48-01 drei gleiche Dateien gleichzeitig: genau eine abgelegt, die anderen ihre Duplikate",
+                      met and ok, f"gleichzeitig={met} {text}")
+                filed = next((j for j in exact if j.status in ("done", "review")), None)
+                check("US48-02 die abgelegte liegt in Immich",
+                      filed is not None and bool(filed.immich_asset_id) and await asset_exists(filed.immich_asset_id))
+                group = {j.debug_key for j in exact}
+                from routers.duplicates import _build_group_index
+                groups, _ = await _build_group_index()
+                shown = [g for g in groups if group & set(g["member_keys"])]
+                check("US48-03 die Duplikat-Seite zeigt eine Gruppe mit allen drei, die abgelegte als Original",
+                      len(shown) == 1 and set(shown[0]["member_keys"]) == group
+                      and filed is not None and shown[0]["original_key"] == filed.debug_key,
+                      f"{[(g['original_key'], g['member_keys']) for g in shown]}")
+
+                # 2. The same picture, compressed differently (five of the six pairs on live)
+                first, second = f"{INBOX}/us48_gross_{TS}.jpg", f"{INBOX}/us48_klein_{TS}.jpg"
+                make_unique_jpg(first)
+                Image.open(first).save(second, "JPEG", quality=60)
+                similar, met = await at_once("b", lib_id, [first, second], similar=True)
+                ok, text = verdict(similar)
+                check("US48-04 zwei ähnliche Bilder gleichzeitig: genau eines abgelegt, das andere sein Duplikat",
+                      met and ok, f"gleichzeitig={met} {text}")
+
+                # 3. Two videos, compared through their frames after IA-04
+                still, clips = f"{E2E_ROOT}/us48_still.jpg", []
+                make_unique_jpg(still)
+                for name, seconds, quality in (("lang", 4, "18"), ("kurz", 3, "30")):
+                    clips.append(f"{INBOX}/us48_{name}_{TS}.MOV")
+                    subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", "10", "-t",
+                                    str(seconds), "-i", still, "-c:v", "libx264", "-crf", quality, "-pix_fmt",
+                                    "yuv420p", "-g", "5", clips[-1]], check=True, capture_output=True, timeout=60)
+                videos, met = await at_once("c", lib_id, clips, similar=True)
+                ok, text = verdict(videos)
+                check("US48-05 zwei ähnliche Videos gleichzeitig: genau eines abgelegt, das andere sein Duplikat",
+                      met and ok, f"gleichzeitig={met} {text}")
+
+                # 4. Nothing of the decision stays behind: a later copy finds the filed one
+                late = f"{INBOX}/us48 spaeter_{TS}.jpg"
+                shutil.copy2(filed.target_path if filed and os.path.isfile(filed.target_path or "") else
+                             next(j.target_path for j in exact if j.status == "duplicate"), late)
+                CLEANUP_FILES.append(late)
+                jid = await insert_job(os.path.basename(late), late, f"E2E-US48d-{TS}", status="queued",
+                                       use_immich=True, set_id=set_id, source_inbox_path=INBOX, file_hash=sha256(late))
+                await worker._run_job(jid, "us48", f"us48-{jid}")
+                job = await get_job(jid)
+                check("US48-06 eine später eingelesene Kopie ist ein Duplikat der abgelegten",
+                      job.status == "duplicate" and filed is not None and original_of(job) == filed.debug_key,
+                      f"{job.status} von {original_of(job)}")
+            res = await check_no_file_lost([j.id for j in (*exact, *similar, *videos, job)])
+            check("US48-07 keine Datei verloren", res.ok, res.summary())
+        finally:
+            await config_manager.set("video.thumbnail_enabled", frames_before)
+
+
 async def test_us34_orphan_found_again():
     """US-34: a job the orphan scan marked by mistake comes back (live
     2026-11-02: ~800 regular Immich uploads had lost their target_path and
@@ -4606,6 +4777,7 @@ async def main():
         test_us45_late_upload_answer,
         test_us46_word_is_no_place,
         test_us47_hung_after_own_move,
+        test_us48_same_file_at_once,
         test_us24_immich_down,
         test_us25_geocoding_unusable,
         test_us26_library_drive_missing,

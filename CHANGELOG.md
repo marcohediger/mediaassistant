@@ -1,5 +1,31 @@
 # Changelog
 
+## v3.11.12 — 2027-01-01
+
+### Fix: Gleiche Dateien, gleichzeitig verarbeitet, galten als Duplikat voneinander
+
+Liefen zwei gleiche oder sehr ähnliche Dateien im selben Moment durch die
+Duplikat-Prüfung, hielt jede die andere für das Original. Beide landeten im
+Duplikat-Ordner, und keine wurde abgelegt (`MA-2026-125015` / `-125016`). Das
+passierte, weil ein Job erst als Duplikat galt, wenn seine Datei fertig
+verschoben war, auf einem ausgelasteten NAS nach bis zu 20 Sekunden. Auf Live
+waren es seit Oktober sechs Paare. Verloren ging nichts, alle sechs sind auf
+der Duplikat-Seite aufgelöst.
+
+- **Eine bleibt immer übrig:** Wer sich für ein Original entscheidet, ist ab
+  diesem Moment selbst keines mehr. Die andere Datei läuft normal weiter und
+  wird abgelegt. Das gilt für gleiche Dateien, ähnliche Bilder, JPG+RAW-Paare
+  und Videos, und auch bei mehr als zwei auf einmal.
+- **Verschieben gescheitert:** Dann bleibt der Job ein Original, und andere
+  Dateien werden weiter mit ihm verglichen.
+- **Gleicher Name im Duplikat-Ordner:** Kamen mehrere gleiche Dateien mit
+  demselben Namen im selben Moment dort an, konnte der Eintrag im Register
+  scheitern, nachdem die Datei schon verschoben war. Der Job hätte mit einem
+  Fehler geendet. Beim Testen gefunden, auf Live nicht vorgekommen.
+
+Neue E2E-Story **US-48**, dazu je ein Test für zwölf gleiche Dateien auf einmal und
+für den Eintrag im Register, alle vor der Behebung rot.
+
 ## v3.11.11 — 2026-12-27
 
 ### Fix: Der Sicherheits-Scan auf Gitea konnte die Pakete nicht prüfen

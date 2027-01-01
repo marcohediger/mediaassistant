@@ -209,6 +209,47 @@ async def test_parallel_and_no_hardlinks(set_id):
            r3.identical and sorted(os.listdir(f"{ROOT}/libnl")) == ["h.jpg", "h_1.jpg"])
 
 
+async def test_same_file_at_once(set_id):
+    """Equal files of the same name arrive at one place at the same moment
+    (three folders with the same picture, all on their way into the duplicate
+    folder). They share one file there, so one job registers it and the
+    others get a reference. The register was read and written in two steps:
+    a second job found nothing there, too, and its insert failed after its
+    file had been moved — operation left open, IA-02 failed, job lost track
+    of its file (US-48)."""
+    print("Gleiche Dateien gleichzeitig an denselben Ort")
+    content, jobs, sources = blob("same-at-once"), [], []
+    for n in range(8):
+        jobs.append(await new_job(set_id, f"same{n}"))
+        sources.append(f"{ROOT}/same/{n}/gleich.jpg")
+        write(sources[-1], content)
+    real = fileops._present_at
+
+    async def slow_present_at(session, location):
+        row = await real(session, location)
+        await asyncio.sleep(0.03)  # a busy disk between the look and the entry
+        return row
+    fileops._present_at = slow_present_at
+    try:
+        results = await asyncio.gather(*(fileops.move(j, src, f"{LIB}/gleich/", actor="test", kind="local")
+                                         for j, src in zip(jobs, sources)), return_exceptions=True)
+    finally:
+        fileops._present_at = real
+    errors = [f"{type(x).__name__}: {str(x)[:90]}" for x in results if isinstance(x, BaseException)]
+    report("alle acht Verschiebungen gelingen", not errors, f"{len(errors)} Fehler: {errors[:1]}")
+    open_rows = [op.id for j in jobs for op in await open_intents(j.id)]
+    report("keine Operation bleibt offen", not open_rows, f"{open_rows}")
+    target = f"{LIB}/gleich/gleich.jpg"
+    row = await present_at(target)
+    async with async_session() as s:
+        users = set((await s.execute(select(AssetRef.job_id).where(AssetRef.location == target))).scalars().all())
+    report("eine Datei, ein Eintrag im Register, die sieben anderen Jobs verweisen darauf",
+           os.listdir(f"{LIB}/gleich") == ["gleich.jpg"] and row is not None
+           and users | {row.job_id} == {j.id for j in jobs} and len(users) == 7,
+           f"{os.listdir(f'{LIB}/gleich')} gehört {row and row.job_id}, Verweise {len(users)}")
+    report("keine Quelle bleibt liegen", not [p for p in sources if os.path.exists(p)])
+
+
 async def test_trash_rules(set_id, job_a, job_c):
     print("\n── Papierkorb: Regeln ──")
     # Referenced by another job: refused even as a user delete.
@@ -754,6 +795,7 @@ async def main():
         job_1 = await test_move(set_id)
         job_a, _job_b, job_c = await test_collision_and_identical(set_id)
         await test_parallel_and_no_hardlinks(set_id)
+        await test_same_file_at_once(set_id)
         job_d, moved_d, trashed_d, trashed_e = await test_trash_rules(set_id, job_a, job_c)
         await test_restore(job_d, moved_d, trashed_d)
         await test_purge(trashed_e)
