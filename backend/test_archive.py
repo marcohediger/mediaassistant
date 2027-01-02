@@ -14,8 +14,11 @@ other files; a link; Synology folders; a folder with MediaAssistant's marker.
      the page's routes are not reachable with the token alone
   F  fileops refuses a file in a folder of MediaAssistant
   X  cancel a check in the middle: result kept as cancelled, rows of earlier files stay
+  T  what Immich does not hold: why (archive_known, one job per case), rows of an
+     older version, taking over into an inbox (refusals, selection, same content
+     twice, changed file, cancel), similar pictures accepted for that content only
 
-    docker exec mediaassistant-dev python /app/test_archive.py [P C D G F X]
+    docker exec mediaassistant-dev python /app/test_archive.py [P C D G F X T]
 """
 
 import asyncio
@@ -30,7 +33,7 @@ from datetime import datetime
 
 import httpx
 from PIL import Image
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 import archive_check
 import auth
@@ -38,9 +41,11 @@ import fileops
 import immich_client as ic
 from config import config_manager
 from database import async_session
-from models import ArchiveFile, FileOp, MaintenanceResult, SystemLog
+from models import ArchiveFile, FileCopy, FileOp, InboxDirectory, Job, MaintenanceResult, ProcessingSet, SystemLog
 from routers.diagnostics import token_hash
 from test_support.actions import post_form, settle
+from test_support.invariants import delete_test_jobs
+from test_support.seed import seed_results
 
 APP = "http://localhost:8000"
 TS = int(time.time())
@@ -333,8 +338,218 @@ async def part_x(st: Story):
     report("X4 nichts mehr am Laufen", archive_check._run is None and archive_check.user_actions.held(["archive"]) is None)
 
 
+async def part_t(st: Story):
+    print("\n-- T: Warum nicht in Immich, in den Eingang übernehmen --")
+    name = f"{NAME}_t"
+    base, folder = f"{ROOT}/{name}", f"{name}/Alt"
+    inbox = f"/app/data/__ma_test_archive_inbox_{TS}"
+    os.makedirs(inbox, exist_ok=True)
+    jobs: list[int] = []
+
+    async def job(key: str, path: str | None, status: str, *, kept: str | None = None, date=None, model="T-Kamera",
+                  size=(64, 48), copy_state=None, asset=None, asset_state="present", dry_run=False) -> str:
+        """A job that had the content of `path`, as the pipeline leaves it."""
+        sha = (archive_check._hash_blocking(path, os.path.getsize(path), os.stat(path).st_mtime_ns,
+                                            archive_check._Run("check", base, 0, None))[1] if path else None)
+        debug_key = f"T-{TS}-{key}"
+        async with async_session() as s:
+            j = Job(filename=f"{key}.jpg", debug_key=debug_key, original_path=f"{inbox}/weg/{key}.jpg", status=status,
+                    source_label="Inbox", dry_run=dry_run, file_hash=None if status == "deleted" else sha,
+                    error_message=f"Duplicate deleted (batch-clean). Kept: {kept}" if kept else None,
+                    target_path=f"immich:{asset}" if asset else None, immich_asset_id=asset)
+            s.add(j)
+            await seed_results(s, j, {"IA-01": {"file_type": "JPEG", "width": size[0], "height": size[1],
+                                                "file_size": 1000, "date": date, "model": model}})
+            if path:
+                s.add(FileCopy(job_id=j.id, kind="local", location=f"{inbox}/weg/{key}.jpg", sha256=sha,
+                               state=copy_state or "deleted"))
+            if asset:
+                s.add(FileCopy(job_id=j.id, kind="immich", location=asset, state=asset_state))
+            await s.commit()
+            jobs.append(j.id)
+        return debug_key
+
+    async def rows() -> dict:
+        async with async_session() as s:
+            return {os.path.relpath(r.path, f"{base}/Alt"): r for r in (await s.execute(
+                select(ArchiveFile).where(ArchiveFile.path.like(f"{base}/%")))).scalars().all()}
+
+    async def check() -> dict:
+        await post_form("/tools/ablage/check", {"folder": folder, "account": "0"})
+        return await rows()
+
+    async def known(finding: str) -> dict:
+        async with httpx.AsyncClient(base_url=APP, timeout=60) as c:
+            page = (await c.get("/tools/ablage/api/files", params={"folder": folder, "finding": finding})).json()
+        return {f["path"]: f for f in page["files"]} | {"": page["take"]}
+
+    async def take(finding: str, expected: int, ids=(), **more) -> dict:
+        _status, msg = await post_form("/tools/ablage/take", {
+            "folder": folder, "account": "0", "finding": finding, "expected": str(expected),
+            "inbox": str(inbox_id), **({"ids": [str(i) for i in ids]} if ids else {}), **more})
+        return msg
+
+    try:
+        async with async_session() as s:
+            ps = ProcessingSet(name=f"test_archive {TS}", active=True, position=9900, schedule_mode="manual",
+                               target_mode="library", library_base_path=f"{inbox}/lib")
+            s.add(ps)
+            await s.flush()
+            s.add(InboxDirectory(set_id=ps.id, path=inbox, label=f"T-{TS}", active=True))
+            s.add(InboxDirectory(set_id=ps.id, path=f"/var/tmp/__ma_test_gone_{TS}", label=f"T-weg-{TS}", active=True))
+            await s.commit()
+            inbox_id = (await s.execute(select(InboxDirectory.id).where(InboxDirectory.path == inbox))).scalar()
+            gone_inbox = (await s.execute(select(InboxDirectory.id).where(
+                InboxDirectory.label == f"T-weg-{TS}"))).scalar()
+
+        f = {k: jpeg(f"{base}/Alt/{k}.jpg") for k in (
+            "wartet", "review", "fehler", "fehler_weg", "behaltenes_weg", "kette", "serie", "andere_kamera",
+            "probelauf", "geloescht", "gesperrt")}
+        kept_src = jpeg(f"{base}/behalten.jpg")
+        asset = await st.upload(kept_src)
+        at = "2025:06:15 10:{}:00"
+        await job("wartet", f["wartet"], "duplicate")
+        await job("review", f["review"], "review")
+        await job("fehler", f["fehler"], "error", copy_state="present")
+        await job("fehler_weg", f["fehler_weg"], "error", copy_state="missing")
+        gone = await job("weg", None, "deleted")
+        await job("behaltenes_weg", f["behaltenes_weg"], "deleted", kept=gone)
+        last_kept = await job("zuletzt", None, "done", asset=asset, date=at.format(30), size=(4000, 3000))
+        middle = await job("zwischen", None, "deleted", kept=last_kept)
+        await job("kette", f["kette"], "deleted", kept=middle)
+        await job("serie", f["serie"], "deleted", kept=last_kept, date=at.format(18))
+        await job("andere_kamera", f["andere_kamera"], "deleted", kept=last_kept, date=at.format(18), model="Andere")
+        await job("probelauf", f["probelauf"], "done", dry_run=True)
+        await job("geloescht", f["geloescht"], "deleted")
+        locked = str(uuid.uuid4())
+        await job("gesperrt", f["gesperrt"], "done", asset=locked, asset_state="locked")
+
+        r = await check()
+        got = {k: (r[f"{k}.jpg"].finding, (r[f"{k}.jpg"].detail or {}).get("state")) for k in f}
+        want = {"wartet": ("pending", "duplicate"), "review": ("pending", "review"), "fehler": ("pending", "error"),
+                "fehler_weg": ("missing", "gone"), "behaltenes_weg": ("missing", "kept_gone"),
+                "kette": ("version", "aside"), "serie": ("series", "aside"), "andere_kamera": ("version", "aside"),
+                "probelauf": ("missing", None), "geloescht": ("missing", "gone"), "gesperrt": ("version", "processed")}
+        report("T1 je Fall der richtige Grund", got == want, str({k: (got[k], want[k]) for k in want if got[k] != want[k]}))
+        version, series = await known("version"), await known("series")
+        report("T2 mehrfach ersetzt: genannt wird das zuletzt behaltene Bild, mit beiden Grössen und Link",
+               last_kept in version["kette.jpg"]["known"] and "4000 × 3000" in version["kette.jpg"]["known"]
+               and "64 × 48" in version["kette.jpg"]["known"] and version["kette.jpg"]["asset_url"].endswith(asset),
+               str(version["kette.jpg"]))
+        report("T3 Serie: 12 min vor dem behaltenen Bild", series["serie.jpg"]["known"].startswith("12 min vor "),
+               series["serie.jpg"]["known"])
+        pending = await known("pending")
+        report("T4 was noch in Arbeit ist, lässt sich nicht übernehmen",
+               pending[""]["files"] == 0 and not any(v["take"] for k, v in pending.items() if k)
+               and (await take("pending", 3)).get("msg") == "nothing_to_take", str(pending[""]))
+        async with httpx.AsyncClient(base_url=APP, timeout=60) as c:
+            csv_text = (await c.get("/tools/ablage/export.csv", params={"folder": folder})).text
+            page = (await c.get("/tools/ablage")).text
+        report("T5 CSV nennt den Grund", "12 min vor " in csv_text and last_kept in csv_text)
+        report("T6 Seite bietet den Eingang an", f'value="{inbox_id}" data-path="{inbox}"' in page)
+
+        # Checked by 3.11: no SHA-256, all "missing"
+        async with async_session() as s:
+            await s.execute(update(ArchiveFile).where(ArchiveFile.path == f["serie"]).values(
+                sha256=None, finding="missing", detail=None))
+            await s.commit()
+        res = await last("check")
+        report("T7 Zeile einer älteren Version: Hinweis, und nicht zu übernehmen",
+               res.get("recheck") == 1 and (await known("missing"))["serie.jpg"]["take"] is False, str(res.get("recheck")))
+        r = await check()
+        res = await last("check")
+        report("T8 neue Prüfung liest nur diese Datei und nennt den Grund",
+               r["serie.jpg"].finding == "series" and res.get("read_bytes") == os.path.getsize(f["serie"])
+               and res.get("recheck") == 0, f"{r['serie.jpg'].finding} {res.get('read_bytes')} {res.get('recheck')}")
+
+        # Taking over
+        new = {"neu1": jpeg(f"{base}/Alt/Sub ordner/neu1.jpg"), "neu2": jpeg(f"{base}/Alt/Sub ordner/neu2.jpg"),
+               "neu3": jpeg(f"{base}/Alt/neu3.jpg")}
+        twin = f"{base}/Alt/Zwilling/neu1 Kopie.jpg"
+        os.makedirs(os.path.dirname(twin))
+        shutil.copy2(new["neu1"], twin)
+        r = await check()
+        msgs = {
+            "changed": await take("missing", 1), "inbox_missing": await take("missing", 8, inbox="999999"),
+            "inbox_unavailable": await take("missing", 8, inbox=str(gone_inbox)),
+            "nothing_to_take": await take("in_immich", 1),
+        }
+        ids_wrong = await take("missing", 1, ids=[r["serie.jpg"].id])  # a file with another finding
+        report("T9 abgelehnt: andere Anzahl, Eingang fehlt bzw. nicht erreichbar, falscher Befund, nichts kopiert",
+               all(m.get("msg") == code for code, m in msgs.items()) and ids_wrong.get("msg") == "nothing_to_take"
+               and not os.listdir(inbox), f"{msgs} {ids_wrong} {os.listdir(inbox)}")
+        t = time.time() + 5
+        os.utime(new["neu2"], (t, t))
+        op_before, log_before = await max_ids()
+        msg = await take("missing", 4, ids=[r[k].id for k in ("Sub ordner/neu1.jpg", "Zwilling/neu1 Kopie.jpg",
+                                                             "Sub ordner/neu2.jpg", "neu3.jpg")])
+        landed = sorted(os.path.relpath(os.path.join(d, n), inbox) for d, _s, names in os.walk(inbox)
+                        for n in names if not n.startswith("."))
+        report("T10 Auswahl übernommen: gleicher Inhalt einmal, geänderte Datei nicht, Ordner bleiben erhalten",
+               msg.get("msg") == "take_done" and msg.get("taken") == "2" and msg.get("kept") == "2"
+               and landed == ["Alt/Sub ordner/neu1.jpg", "Alt/neu3.jpg"], f"{msg} {landed}")
+        r = await rows()
+        report("T11 Zeilen: unterwegs bzw. Hinweis, dass die Datei geändert ist",
+               r["neu3.jpg"].detail.get("state") == "inbox" and r["Zwilling/neu1 Kopie.jpg"].detail.get("state") == "in_hand"
+               and r["Sub ordner/neu2.jpg"].finding == "missing" and r["Sub ordner/neu2.jpg"].note == "changed_not_taken"
+               and not r["neu3.jpg"].accept_similar, str({k: (v.finding, v.detail, v.note) for k, v in r.items() if "neu" in k}))
+        report("T12 Originale in der Ablage bleiben", all(os.path.isfile(p) for p in (*new.values(), twin)))
+        ops = await ledger_since(op_before)
+        logs = await logs_since(log_before)
+        report("T13 Protokoll: je Kopie eine Zeile copy/archive done; Systemlog nennt das Übernehmen",
+               len(ops) == 2 and all(o.op == "copy" and o.state == "done" and o.job_id is None for o in ops)
+               and any("bernehmen" in m or "bernommen" in m for m in logs), f"{[(o.op, o.state) for o in ops]} {logs[-3:]}")
+
+        msg = await take("series", 1)
+        r = await rows()
+        report("T14 Serie übernommen: für diesen Inhalt gilt „ähnlich“ nicht mehr",
+               msg.get("msg") == "take_done" and r["serie.jpg"].accept_similar is True, str(msg))
+        r = await check()
+        report("T15 neue Prüfung, solange die Kopie im Eingang liegt: weiter unterwegs, Entscheid bleibt",
+               r["serie.jpg"].finding == "pending" and r["serie.jpg"].accept_similar is True
+               and r["neu3.jpg"].finding == "pending", f"{r['serie.jpg'].finding} {r['serie.jpg'].accept_similar}")
+        jpeg(f["serie"])
+        r = await check()
+        report("T16 anderer Inhalt am selben Pfad: der Entscheid gilt nicht mehr", r["serie.jpg"].accept_similar is False)
+
+        # Cancelled in the middle
+        for i in range(3):
+            jpeg(f"{base}/Alt/Viele/v{i}.jpg")
+        await check()
+        saved_copy = fileops.copy_from_archive
+
+        async def slow_copy(*a, **kw):
+            out = await saved_copy(*a, **kw)
+            archive_check.cancel()
+            return out
+        fileops.copy_from_archive = slow_copy
+        try:
+            r = await rows()
+            ids = [v.id for k, v in r.items() if k.startswith("Viele/")]
+            await archive_check.start_take(folder, 0, "missing", ids, 3, inbox_id)
+            await settle()
+        finally:
+            fileops.copy_from_archive = saved_copy
+        res = await last("take")
+        r = await rows()
+        report("T17 Abbrechen: eine kopiert, die anderen bleiben zum Übernehmen",
+               res.get("cancelled") is True and res.get("taken") == 1
+               and sorted(v.finding for k, v in r.items() if k.startswith("Viele/")) == ["missing", "missing", "pending"],
+               str({k: res.get(k) for k in ("cancelled", "taken", "kept")}))
+    finally:
+        await settle()
+        await delete_test_jobs(jobs, prefixes=(inbox,))
+        async with async_session() as s:
+            await s.execute(delete(InboxDirectory).where(InboxDirectory.label.in_((f"T-{TS}", f"T-weg-{TS}"))))
+            await s.execute(delete(ProcessingSet).where(ProcessingSet.name == f"test_archive {TS}"))
+            await s.execute(delete(ArchiveFile).where(ArchiveFile.path.like(f"{base}/%")))
+            await s.commit()
+        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(inbox, ignore_errors=True)
+
+
 async def main() -> int:
-    wanted = {a.upper() for a in sys.argv[1:]} or set("PCDGFX")
+    wanted = {a.upper() for a in sys.argv[1:]} or set("PCDGFXT")
     print("=" * 60)
     print("Alte Ablage gegen Dev-Immich")
     print("=" * 60)
@@ -367,6 +582,8 @@ async def main() -> int:
             await part_f()
         if "X" in wanted:
             await part_x(st)
+        if "T" in wanted:
+            await part_t(st)
     except Exception as exc:
         import traceback
         traceback.print_exc()

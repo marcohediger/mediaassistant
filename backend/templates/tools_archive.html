@@ -90,6 +90,7 @@
         <p class="ui-muted ar-note" id="ar-managed" hidden></p>
         <p class="ui-muted ar-note" id="ar-problems" hidden></p>
         <p class="ar-note" id="ar-last-delete" hidden></p>
+        <p class="ar-note" id="ar-last-take" hidden></p>
     </div>
     <form id="ar-delete-form" action="/tools/ablage/delete" method="post">
         <input type="hidden" name="folder" id="ar-del-folder">
@@ -125,11 +126,29 @@
     <div class="ui-toolbar">
         <div class="ui-segmented" role="group" aria-label="{{ a.col_finding }}" id="ar-filter">
             <button type="button" class="ui-seg" data-finding="" aria-pressed="true">{{ a.filter_all }} <span class="ui-count" data-count="">0</span></button>
-            {% for f in ['in_immich', 'trashed', 'missing', 'unreadable', 'deleted'] %}
+            {% for f in ['in_immich', 'trashed', 'missing', 'series', 'version', 'pending', 'unreadable', 'deleted'] %}
             <button type="button" class="ui-seg" data-finding="{{ f }}" aria-pressed="false">{{ a['finding_' ~ f] }} <span class="ui-count" data-count="{{ f }}">0</span></button>
             {% endfor %}
         </div>
     </div>
+    {% if inboxes %}
+    {# Files Immich does not hold: the selected ones, or all with this result.
+       Shown while the list is filtered to one such result. #}
+    <form id="ar-take-form" class="ui-card ar-take" action="/tools/ablage/take" method="post" hidden>
+        <input type="hidden" name="folder"><input type="hidden" name="account"><input type="hidden" name="finding">
+        <input type="hidden" name="expected"><span id="ar-take-ids" hidden></span>
+        <p class="ar-note ar-take-hint" id="ar-take-hint"></p>
+        {% if inboxes | length > 1 %}
+        <label class="ar-take-inbox"><span class="ui-label">{{ a.take_inbox }}</span>
+            <select class="ui-select" name="inbox" id="ar-take-inbox">
+                {% for i in inboxes %}<option value="{{ i.id }}" data-path="{{ i.path }}">{{ i.set }}: {{ i.label }} ({{ i.path }})</option>{% endfor %}
+            </select></label>
+        {% else %}
+        <input type="hidden" name="inbox" id="ar-take-inbox" value="{{ inboxes[0].id }}" data-path="{{ inboxes[0].path }}">
+        {% endif %}
+        <button type="submit" class="ui-btn ui-btn-primary ui-btn-sm" id="ar-take-btn">{{ icon('download') }}<span id="ar-take-label"></span></button>
+    </form>
+    {% endif %}
     <div id="ar-list" aria-busy="true"></div>
     <nav class="ui-pagination" id="ar-pages" aria-label="{{ t.logs.page }}" hidden>
         <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" data-page="prev">{{ icon('chevron-left') }}{{ t.history.prev }}</button>
@@ -150,11 +169,15 @@ document.addEventListener("DOMContentLoaded", function () {
     const $ = (id) => document.getElementById(id);
     const lang = document.documentElement.lang || "de";
     const num = new Intl.NumberFormat(lang);
-    const FINDINGS = ["in_immich", "trashed", "missing", "unreadable", "deleted"];
-    const TONES = {in_immich: "is-success", trashed: "is-warning", missing: "is-neutral", unreadable: "is-error", deleted: "is-info"};
+    const FINDINGS = ["in_immich", "trashed", "missing", "series", "version", "pending", "unreadable", "deleted"];
+    const ALWAYS = ["in_immich", "trashed", "missing"];  // shown with 0 as well
+    const TAKEABLE = ["missing", "series", "version"];
+    const TONES = {in_immich: "is-success", trashed: "is-warning", missing: "is-neutral", series: "is-warning", version: "is-neutral",
+                   pending: "is-info", unreadable: "is-error", deleted: "is-info"};
     let folder = "";          // folder shown in the chooser
     let last = null;          // last check result
     let list = {finding: "", page: 1};
+    let take = {files: 0, bytes: 0};  // what the shown result has to take over
     let pollTimer = null;
 
     function fill(text, vars) {
@@ -268,6 +291,54 @@ document.addEventListener("DOMContentLoaded", function () {
         });
         if (ok) send(ev.target);
     });
+    // ── Taking over into an inbox: the selected rows, or all with this result ──
+    const takeForm = $("ar-take-form");
+    function chosenRows() { return Array.from(document.querySelectorAll("#ar-list .ar-row-check:checked")); }
+    function chosenToTake() {
+        const rows = chosenRows();
+        if (!rows.length) return {files: take.files, bytes: take.bytes, ids: []};
+        return {files: rows.length, bytes: rows.reduce((s, b) => s + Number(b.dataset.size), 0), ids: rows.map((b) => b.value)};
+    }
+    function syncTake() {
+        const boxes = Array.from(document.querySelectorAll("#ar-list .ar-row-check"));
+        const n = boxes.filter((b) => b.checked).length;
+        boxes.forEach((b) => b.closest("tr").classList.toggle("is-selected", b.checked));
+        const all = $("ar-check-page");
+        if (all) {
+            all.checked = n > 0 && n === boxes.length;
+            all.indeterminate = n > 0 && n < boxes.length;
+        }
+        if (!takeForm) return;
+        takeForm.hidden = !take.files;
+        if (!take.files) return;
+        const c = chosenToTake();
+        $("ar-take-hint").textContent = A["take_hint_" + list.finding];
+        $("ar-take-label").textContent = fill(c.ids.length ? A.take_selected : A.take_all, {n: num.format(c.files), size: size(c.bytes)});
+        $("ar-take-btn").disabled = wasRunning;
+    }
+    $("ar-list").addEventListener("change", function (ev) {
+        if (ev.target.id === "ar-check-page") document.querySelectorAll("#ar-list .ar-row-check").forEach((b) => { b.checked = ev.target.checked; });
+        if (ev.target.id === "ar-check-page" || ev.target.classList.contains("ar-row-check")) syncTake();
+    });
+    if (takeForm) takeForm.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const c = chosenToTake();
+        const inbox = $("ar-take-inbox");
+        const path = inbox.dataset.path || inbox.selectedOptions[0].dataset.path;
+        const top = last.folder ? "/" + last.folder.split("/").pop() : "";
+        takeForm.elements.folder.value = last.folder;
+        takeForm.elements.account.value = last.account || 0;
+        takeForm.elements.finding.value = list.finding;
+        takeForm.elements.expected.value = c.files;
+        $("ar-take-ids").replaceChildren(...c.ids.map(function (id) {
+            const i = H.el("input");
+            i.type = "hidden"; i.name = "ids"; i.value = id;
+            return i;
+        }));
+        let text = fill(A.take_text, {n: num.format(c.files), size: size(c.bytes), target: path + top});
+        if (list.finding === "version") text += " " + A.take_text_version;
+        if (await MA.confirm({title: A.take_title, ok: A.take_ok, text: text})) send(takeForm);
+    });
     $("ar-cancel").addEventListener("click", async function () {
         $("ar-cancel").disabled = true;
         try { await fetch("/tools/ablage/cancel", {method: "POST"}); } catch (_) {}
@@ -280,7 +351,7 @@ document.addEventListener("DOMContentLoaded", function () {
         box.hidden = !run;
         $("ar-check-btn").disabled = !!run || $("ar-check-btn").dataset.managed === "1";
         if (!run) { $("ar-cancel").disabled = false; return; }
-        $("ar-run-title").textContent = (run.kind === "check" ? A.run_check : A.run_delete) + " · " + shownFolder(run.folder);
+        $("ar-run-title").textContent = A["run_" + run.kind] + " · " + shownFolder(run.folder);
         const pct = run.bytes_total ? Math.min(100, Math.round(100 * run.bytes_done / run.bytes_total))
             : (run.files_total ? Math.round(100 * run.files_done / run.files_total) : 0);
         const bar = $("ar-run-bar");
@@ -316,8 +387,15 @@ document.addEventListener("DOMContentLoaded", function () {
             a.appendChild(body);
             alertBox.appendChild(a);
         }
+        if (last.recheck && !last.error) {
+            const a = H.iconEl("div", "ui-alert is-info", "info", null, 18);
+            const body = H.el("div", "ui-alert-body");
+            body.appendChild(H.el("p", "ui-alert-text", fill(A.result_recheck, {n: num.format(last.recheck)})));
+            a.appendChild(body);
+            alertBox.appendChild(a);
+        }
         const counts = last.counts || {};
-        const stats = FINDINGS.filter((f) => f !== "deleted" || counts.deleted).map(function (f) {
+        const stats = FINDINGS.filter((f) => ALWAYS.includes(f) || counts[f]).map(function (f) {
             const c = counts[f] || {files: 0, bytes: 0};
             const tile = H.el("button", "ui-stat is-compact " + TONES[f]);
             tile.type = "button";
@@ -340,6 +418,14 @@ document.addEventListener("DOMContentLoaded", function () {
             const kept = Object.values(del.kept || {}).reduce((s, n) => s + n, 0);
             lastDel.textContent = del.error ? fill(A.last_delete_error, {when: when(del.finished), detail: del.error})
                 : fill(A.last_delete, {when: when(del.finished), deleted: num.format(del.deleted || 0), size: size(del.deleted_bytes || 0), kept: num.format(kept), folders: num.format(del.folders_removed || 0)});
+        }
+        const took = st.last && st.last.take || null;
+        const lastTake = $("ar-last-take");
+        lastTake.hidden = !took || took.folder !== last.folder || took.finished < last.finished;
+        if (!lastTake.hidden) {
+            lastTake.textContent = took.error ? fill(A.last_take_error, {when: when(took.finished), detail: took.error})
+                : fill(A.last_take, {when: when(took.finished), taken: num.format(took.taken || 0), size: size(took.taken_bytes || 0),
+                                     inbox: took.inbox, kept: num.format(Object.values(took.kept || {}).reduce((s, n) => s + n, 0))});
         }
         const c = counts.in_immich || {files: 0, bytes: 0};
         $("ar-del-folder").value = last.folder;
@@ -378,20 +464,41 @@ document.addEventListener("DOMContentLoaded", function () {
         let all = 0;
         FINDINGS.forEach(function (f) { all += (data.counts[f] || {}).files || 0; });
         document.querySelectorAll("#ar-filter [data-count]").forEach(function (el) {
-            el.textContent = num.format(el.dataset.count ? ((data.counts[el.dataset.count] || {}).files || 0) : all);
+            const n = el.dataset.count ? ((data.counts[el.dataset.count] || {}).files || 0) : all;
+            el.textContent = num.format(n);
+            el.closest(".ui-seg").hidden = !!el.dataset.count && !ALWAYS.includes(el.dataset.count) && !n && el.dataset.count !== data.finding;
         });
+        take = data.take || {files: 0, bytes: 0};
         $("ar-filter").querySelectorAll(".ui-seg").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.finding === data.finding ? "true" : "false"); });
         $("ar-export").href = "/tools/ablage/export.csv?" + new URLSearchParams({folder: data.folder, finding: data.finding});
         const pages = $("ar-pages");
         if (!data.files.length) {
             box.replaceChildren(H.el("div", "ui-card ui-card-body ui-muted", A.list_empty));
             pages.hidden = true;
+            syncTake();
             return;
         }
         const card = H.el("div", "ui-table-card");
         const table = H.el("table", "ui-table ar-table");
         table.setAttribute("aria-label", A.list_title);
         const hr = H.el("tr");
+        const choosing = !!takeForm && take.files > 0 && TAKEABLE.includes(data.finding);
+        function checkCell(tag, label, cls, id) {
+            const cell = H.el(tag, "ar-c-check");
+            const wrap = H.el("label", "ar-check");
+            const input = H.el("input", cls);
+            input.type = "checkbox";
+            input.setAttribute("aria-label", label);
+            if (id) input.id = id;
+            wrap.appendChild(input);
+            cell.appendChild(wrap);
+            return [cell, input];
+        }
+        if (choosing) {
+            const [th] = checkCell("th", A.take_select_page, "", "ar-check-page");
+            th.scope = "col";
+            hr.appendChild(th);
+        }
         [["col_file"], ["col_size", "ui-num"], ["col_finding"], ["col_immich", "ui-col-actions"]].forEach(function (c) {
             const th = H.el("th", c[1] || "", A[c[0]]);
             th.scope = "col";
@@ -402,17 +509,26 @@ document.addEventListener("DOMContentLoaded", function () {
         const body = H.el("tbody");
         data.files.forEach(function (f) {
             const tr = H.el("tr");
+            if (choosing) {
+                if (f.take) {
+                    const [td, input] = checkCell("td", fill(A.take_select_file, {file: f.path}), "ar-row-check");
+                    input.value = f.id;
+                    input.dataset.size = f.size;
+                    tr.appendChild(td);
+                } else tr.appendChild(H.el("td", "ar-c-check"));
+            }
             const name = H.el("th", "ar-c-file");
             name.scope = "row";
             const code = H.el("code", "ui-path", f.path);
             code.title = f.path;
             name.appendChild(MA.copyable(code, f.path, "path", true));
             const sz = H.el("td", "ui-num ui-tabular", size(f.size));
-            const res = H.el("td");
+            const res = H.el("td", "ar-c-result");
             res.appendChild(H.badge(A["finding_" + f.finding] || f.finding, TONES[f.finding]));
+            if (f.known) res.appendChild(H.el("span", "ar-file-note", f.known));
             if (f.note) res.appendChild(H.el("span", "ar-file-note", noteText(f.note)));
             const act = H.el("td", "ui-col-actions");
-            if (f.asset_url && f.finding !== "missing") {
+            if (f.asset_url) {
                 const link = H.iconEl("a", "ui-icon-btn ui-icon-btn-sm", "external-link", null, 16);
                 link.href = f.asset_url;
                 link.target = "_blank";
@@ -427,6 +543,7 @@ document.addEventListener("DOMContentLoaded", function () {
         table.append(head, body);
         card.appendChild(table);
         box.replaceChildren(card);
+        syncTake();
         pages.hidden = data.pages <= 1;
         $("ar-page-info").textContent = fill(A.page, {page: data.page, pages: data.pages});
         pages.querySelector('[data-page="prev"]').disabled = data.page <= 1;
@@ -461,8 +578,9 @@ document.addEventListener("DOMContentLoaded", function () {
         showRun(st.running);
         const folderBefore = last && last.folder;
         showResult(st);
-        if (!st.running || !wasRunning || (last && last.folder !== folderBefore)) loadList();
+        const reload = !st.running || !wasRunning || (last && last.folder !== folderBefore);
         wasRunning = !!st.running;
+        if (reload) loadList();
         return st;
     }
     async function poll() {

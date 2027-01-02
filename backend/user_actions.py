@@ -132,13 +132,17 @@ def wants_json(request) -> bool:
 
 async def message(section: str, key: str, **params) -> str:
     """A translated text in the configured UI language, its {placeholders} filled in."""
-    from config import config_manager
-    from i18n import DEFAULT_LANGUAGE, load_lang
-    lang = await config_manager.get("ui.language", DEFAULT_LANGUAGE)
-    text = load_lang(lang).get(section, {}).get(key) or key
+    text = (await texts(section)).get(key) or key
     for name, value in params.items():
         text = text.replace("{" + name + "}", "" if value is None else str(value))
     return text
+
+
+async def texts(section: str) -> dict:
+    """A section of the texts in the configured UI language."""
+    from config import config_manager
+    from i18n import DEFAULT_LANGUAGE, load_lang
+    return load_lang(await config_manager.get("ui.language", DEFAULT_LANGUAGE)).get(section, {})
 
 
 def note(code: str, tone: str = "error", **params) -> dict:

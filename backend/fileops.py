@@ -631,6 +631,10 @@ async def _settle(session, op: FileOp, final: str, sha: str, size: int,
     now = datetime.now()
     src_row = await session.get(FileCopy, op.copy_id) if op.copy_id else None
 
+    if op.op == "copy" and op.src_kind == "archive":
+        # A file put into an inbox is no job's yet: the input that reads it
+        # creates the job and registers it.
+        return None, notes
     if op.op in ("move", "copy", "download"):
         dst = await _claim(session, op.job_id, op.dst_kind or "local", final, sha, size, notes)
         if src_row is not None and src_row.sha256 is None and op.op != "download":
@@ -1468,6 +1472,20 @@ async def remove_archive_file(path: str, *, size: int, mtime_ns: int, sha1: str,
     await log_info(LOG_SOURCE, f"{ARCHIVE_REF.debug_key} Endgültig gelöscht: {name}",
                    f"#{op_id} {path}" + ("; Synology-Vorschaubilder entfernt" if thumbs else ""))
     return op_id
+
+
+async def copy_from_archive(path: str, dst_dir: str, *, sha256: str, actor: str, reason: str) -> OpResult:
+    """Copy a file of an old archive into an inbox folder, where the input
+    finds it like any other new file. The archive keeps its file. Same rules
+    as every copy: written beside the target under a name the input ignores,
+    its content checked, then given a free name; nothing is overwritten, the
+    same content already there counts as the copy."""
+    plan = _Plan(
+        jref=ARCHIVE_REF, op="copy", actor=actor, src_kind="archive", src=_norm(path), dst_kind="local",
+        dst_dir=_norm(dst_dir), filename=os.path.basename(path), remove_source=False, expected_sha=sha256,
+        reason=reason, texts={"before": "Kopieren in den Eingang beginnt", "after": "In den Eingang kopiert",
+                              "verb": "Kopieren in den Eingang"})
+    return await _run(plan)
 
 
 def _only_empty_thumbs(entries: list[str], path: str) -> bool:

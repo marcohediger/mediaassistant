@@ -26,11 +26,23 @@
 .ar-compose { margin: 0.5rem 0 0; padding: 0.6rem 0.8rem; border-radius: var(--ui-radius); background: var(--ui-hover); overflow-x: auto; }
 
 button.ui-stat { font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+button.ui-stat .ui-stat-label { display: block; white-space: normal; }
 button.ui-stat:hover { border-color: var(--ui-border-strong); }
 button.ui-stat:focus-visible { outline: none; box-shadow: var(--ui-focus-ring); }
 
 .ar-delete { border-top: 1px solid var(--ui-card-border); }
 .ar-delete-title { margin: 0 0 0.2rem; font-size: var(--ui-fs-md); font-weight: 600; }
 
+/* Taking over: what the button does, and the button, above the list */
+.ar-take { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin: 0 0 1rem; padding: 0.75rem 1rem; }
+.ar-take[hidden] { display: none; }
+.ar-take-hint { flex: 1 1 20rem; color: var(--text-muted); }
+.ar-take-inbox { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.ar-take .ui-btn { white-space: normal; }
+
+.ar-table .ar-c-check { width: 1%; padding-top: 0; padding-bottom: 0; padding-right: 0; vertical-align: middle; }
+.ar-check { display: flex; align-items: center; justify-content: center; min-width: 1.75rem; min-height: 2.25rem; margin: 0 -0.25rem; cursor: pointer; }
+.ar-check input { margin: 0; width: 1rem; height: 1rem; accent-color: var(--primary); cursor: pointer; }
 .ar-table .ar-c-file { min-width: 14rem; font-weight: 400; }
+.ar-table .ar-c-result { min-width: 15rem; }
 .ar-file-note { display: block; margin-top: 0.2rem; font-size: var(--ui-fs-xs); color: var(--text-muted); }

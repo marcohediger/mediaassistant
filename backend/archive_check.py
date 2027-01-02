@@ -18,8 +18,14 @@ container bypasses the Synology recycle bin; the copy in Immich is the one that
 stays, the rule everywhere here: a copy goes only while another, just verified
 one of the same content exists.
 
-Only the page starts a check or a removal (routers/archive.py, behind the
-login); the diagnostics API reads the summary. One check or removal at a time
+What Immich does not hold is looked up in MediaAssistant's own records
+(archive_known.py): never read in, set aside as a duplicate of a similar
+picture, there in another file, or still being worked on. Taking such files
+over copies them into an inbox, with their folders; the archive keeps them
+until a later check finds them in Immich.
+
+Only the page starts a check, a removal or a take-over (routers/archive.py,
+behind the login); the diagnostics API reads the summary. One at a time
 (user_actions lane "archive", so the duplicate page is not held up). Rows of
 earlier checks keep their checksum: a file whose size and modification time
 did not change is not read again.
@@ -30,20 +36,22 @@ import base64
 import hashlib
 import logging
 import os
+import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.dialects.sqlite import insert
 
+import archive_known
 import fileops
 import immich_client
 import storage
 import user_actions
 from database import async_session
-from inputs.common import SUPPORTED_EXTENSIONS
-from models import ArchiveFile, ImmichUser, MaintenanceResult
+from inputs.common import MAX_FILE_SIZE, SUPPORTED_EXTENSIONS
+from models import ArchiveFile, ImmichUser, InboxDirectory, MaintenanceResult, ProcessingSet
 from system_logger import log_info, log_warning
 
 logger = logging.getLogger("mediaassistant.archive")
@@ -59,6 +67,10 @@ ASK_EVERY = 200
 ASK_EVERY_S = 20.0
 DELETE_PACKAGE = 500
 PROBLEMS_KEPT = 50
+# Taking over: contents looked up and marked together before they are copied.
+TAKE_PACKAGE = 100
+# What has to stay free on the inbox drive.
+TAKE_RESERVE = 2 * 2**30
 
 # What Immich takes as images and videos (the list of MA-InImmich), together
 # with what MediaAssistant reads. A file of another type cannot be in Immich.
@@ -75,11 +87,11 @@ EXTENSIONS = frozenset({
 SYSTEM_FOLDERS = frozenset({"@eadir", ".synology", "#recycle", "#snapshot"})
 JUNK_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
 
-FINDINGS = ("in_immich", "trashed", "missing", "unreadable", "deleted")
+FINDINGS = ("in_immich", "trashed", *archive_known.FINDINGS, "unreadable", "deleted")
 
 
 class Refused(Exception):
-    """A check or removal that is not started; `code` names the message."""
+    """A check, removal or take-over that is not started; `code` names the message."""
 
     def __init__(self, code: str, **params):
         super().__init__(code)
@@ -89,12 +101,12 @@ class Refused(Exception):
 
 @dataclass
 class _Run:
-    kind: str  # "check" | "delete"
+    kind: str  # "check" | "delete" | "take"
     folder: str
     account: int
     action: dict
     started: float = field(default_factory=time.time)
-    phase: str = "starting"  # starting, listing, reading, deleting, folders
+    phase: str = "starting"  # starting, listing, reading, deleting, folders, copying
     files_total: int = 0
     files_done: int = 0
     bytes_total: int = 0
@@ -258,25 +270,27 @@ def _list_blocking(root: str, managed_ids: set, cancelled) -> _Listing:
     return out
 
 
-def _sha1_blocking(path: str, size: int, mtime_ns: int, run: _Run) -> tuple[str | None, str | None]:
-    """(checksum, None) or (None, why not). None, None when cancelled."""
-    h = hashlib.sha1()
+def _hash_blocking(path: str, size: int, mtime_ns: int, run: _Run) -> tuple[str | None, str | None, str | None]:
+    """(SHA-1 as Immich keeps it, SHA-256 as the register keeps it, None) or
+    (None, None, why not). All None when cancelled."""
+    h, h256 = hashlib.sha1(), hashlib.sha256()
     try:
         with open(path, "rb", buffering=0) as f:
             while True:
                 if run.cancel:
-                    return None, None
+                    return None, None, None
                 chunk = f.read(READ_CHUNK)
                 if not chunk:
                     break
                 h.update(chunk)
+                h256.update(chunk)
                 run.bytes_done += len(chunk)
             st = os.fstat(f.fileno())
     except OSError as exc:
-        return None, _why(exc)
+        return None, None, _why(exc)
     if st.st_size != size or st.st_mtime_ns != mtime_ns:
-        return None, "changed_while_reading"
-    return base64.b64encode(h.digest()).decode("ascii"), None
+        return None, None, "changed_while_reading"
+    return base64.b64encode(h.digest()).decode("ascii"), h256.hexdigest(), None
 
 
 async def _managed_ids() -> set:
@@ -301,27 +315,55 @@ def _under(folder: str):
     return func.substr(ArchiveFile.path, 1, len(prefix)) == prefix
 
 
+async def _waiting_in_inbox(batch: list[dict]) -> dict[str, dict]:
+    """Path -> detail of the files taken over whose copy still lies in the
+    inbox, no job made yet."""
+    async with async_session() as session:
+        rows = (await session.execute(
+            select(ArchiveFile.path, ArchiveFile.detail).where(
+                ArchiveFile.path.in_([b["path"] for b in batch]), ArchiveFile.taken_at.is_not(None)))).all()
+    return {path: detail for path, detail in rows
+            if (detail or {}).get("copy") and await asyncio.to_thread(os.path.isfile, detail["copy"])}
+
+
 async def _settle_batch(batch: list[dict], run: _Run, api_key: str | None) -> None:
-    """Ask Immich about the files read, then store them."""
+    """Ask Immich about the files read, look up what MediaAssistant knows
+    about those it does not hold, then store them."""
     hits = await immich_client.check_checksums([b["sha1"] for b in batch if b["sha1"]], api_key=api_key)
+    absent = [b for b in batch if b["sha1"] and hits.get(b["sha1"]) is None]
+    for b in absent:
+        if b["sha256"] is None:  # checked before the register was asked (v3.12.0)
+            run.bytes_total += b["size"]
+            _sha1, b["sha256"], _problem = await asyncio.to_thread(
+                _hash_blocking, b["path"], b["size"], b["mtime_ns"], run)
+    known = await archive_known.look_up([b["sha256"] for b in absent], api_key=api_key)
+    waiting = await _waiting_in_inbox(absent) if absent else {}
     now = datetime.now()
     rows = []
     for b in batch:
         hit = hits.get(b["sha1"]) if b["sha1"] else None
+        detail = None
         if not b["sha1"]:
             finding = "unreadable"
-        elif hit is None:
-            finding = "missing"
-        else:
+        elif hit is not None:
             finding = "trashed" if hit["isTrashed"] else "in_immich"
+        else:
+            about = known.get(b["sha256"]) or archive_known.Known("missing")
+            finding, detail = about.finding, about.detail
+            if b["path"] in waiting and finding != "pending":
+                finding, detail = "pending", waiting[b["path"]]
         rows.append({"path": b["path"], "size": b["size"], "mtime_ns": b["mtime_ns"], "sha1": b["sha1"],
-                     "finding": finding, "asset_id": hit["id"] if hit else None, "account": run.account,
-                     "note": b["note"], "checked_at": now, "deleted_at": None})
+                     "sha256": b["sha256"], "finding": finding, "detail": detail,
+                     "asset_id": hit["id"] if hit else None, "account": run.account,
+                     "note": b["note"], "checked_at": now, "deleted_at": None, "accept_similar": False})
     async with async_session() as session:
         stmt = insert(ArchiveFile).values(rows)
-        stmt = stmt.on_conflict_do_update(index_elements=[ArchiveFile.path], set_={
-            c: stmt.excluded[c] for c in ("size", "mtime_ns", "sha1", "finding", "asset_id", "account",
-                                          "note", "checked_at", "deleted_at")})
+        columns = {c: stmt.excluded[c] for c in ("size", "mtime_ns", "sha1", "sha256", "finding", "detail",
+                                                 "asset_id", "account", "note", "checked_at", "deleted_at")}
+        # The user's choice holds for the content it was made for.
+        columns["accept_similar"] = case((ArchiveFile.sha256 == stmt.excluded.sha256, ArchiveFile.accept_similar),
+                                         else_=False)
+        stmt = stmt.on_conflict_do_update(index_elements=[ArchiveFile.path], set_=columns)
         await session.execute(stmt)
         await session.commit()
 
@@ -331,8 +373,8 @@ async def _check(run: _Run, api_key: str | None) -> dict:
     run.phase = "listing"
     listing = await asyncio.to_thread(_list_blocking, folder, await _managed_ids(), lambda: run.cancel)
     async with async_session() as session:
-        known = {p: (s, m, h) for p, s, m, h in (await session.execute(
-            select(ArchiveFile.path, ArchiveFile.size, ArchiveFile.mtime_ns, ArchiveFile.sha1)
+        known = {p: (s, m, h, h256) for p, s, m, h, h256 in (await session.execute(
+            select(ArchiveFile.path, ArchiveFile.size, ArchiveFile.mtime_ns, ArchiveFile.sha1, ArchiveFile.sha256)
             .where(_under(folder), ArchiveFile.sha1.is_not(None), ArchiveFile.finding != "deleted"))).all()}
     run.files_total = len(listing.files)
     run.bytes_total = sum(s for p, s, m in listing.files if known.get(p, (None, None))[:2] != (s, m))
@@ -347,15 +389,15 @@ async def _check(run: _Run, api_key: str | None) -> dict:
         cached = known.get(path)
         note = None
         if cached and cached[:2] == (size, mtime_ns):
-            sha1 = cached[2]
+            sha1, sha256 = cached[2:]
             reused += 1
         else:
-            sha1, note = await asyncio.to_thread(_sha1_blocking, path, size, mtime_ns, run)
+            sha1, sha256, note = await asyncio.to_thread(_hash_blocking, path, size, mtime_ns, run)
             if sha1 is None and note is None:
                 break
             if sha1 is None:
                 unreadable += 1
-        batch.append({"path": path, "size": size, "mtime_ns": mtime_ns, "sha1": sha1, "note": note})
+        batch.append({"path": path, "size": size, "mtime_ns": mtime_ns, "sha1": sha1, "sha256": sha256, "note": note})
         run.files_done += 1
         user_actions.progress(run.action, run.files_done, run.files_total)
         if len(batch) >= ASK_EVERY or time.monotonic() - asked_at > ASK_EVERY_S:
@@ -482,6 +524,92 @@ async def _delete(run: _Run, api_key: str | None, prune: bool) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Taking over into an inbox
+# ---------------------------------------------------------------------------
+
+def _can_take(path: str, size: int) -> bool:
+    """Would an inbox read this file? Anything else would lie there forever."""
+    return os.path.splitext(path)[1].lower() in SUPPORTED_EXTENSIONS and size <= MAX_FILE_SIZE
+
+
+async def _takeable(folder: str, account: int, finding: str, ids: list[int] | None) -> list[ArchiveFile]:
+    where = [_under(folder), ArchiveFile.finding == finding, ArchiveFile.account == account]
+    async with async_session() as session:
+        rows = (await session.execute(select(ArchiveFile).where(*where).order_by(ArchiveFile.path))).scalars().all()
+    chosen = None if ids is None else set(ids)
+    return [r for r in rows if _can_take(r.path, r.size) and r.sha256 and (chosen is None or r.id in chosen)]
+
+
+async def inboxes() -> list[dict]:
+    """The folders a file can be taken over into: active inboxes of active sets."""
+    async with async_session() as session:
+        rows = (await session.execute(
+            select(InboxDirectory.id, InboxDirectory.path, InboxDirectory.label, ProcessingSet.name)
+            .join(ProcessingSet, ProcessingSet.id == InboxDirectory.set_id)
+            .where(InboxDirectory.active, ProcessingSet.active)
+            .order_by(ProcessingSet.position, InboxDirectory.id))).all()
+    return [{"id": i, "path": path, "label": label, "set": name} for i, path, label, name in rows]
+
+
+def _inbox_dir(inbox: str, folder: str, path: str) -> str:
+    """Where a file goes: the folders below the chosen one, its own name
+    included — "old/Trips" checked, "Trips/Lake/x.jpg" in the inbox. Tags
+    and albums from folders come out as if it had been copied by hand."""
+    top = "" if folder == ARCHIVE_ROOT else os.path.basename(folder)
+    below = os.path.relpath(os.path.dirname(path), folder)
+    return os.path.normpath(os.path.join(inbox, top, below))
+
+
+async def _take(run: _Run, rows: list[ArchiveFile], finding: str, inbox: dict) -> dict:
+    run.phase, run.reading_since = "copying", time.time()
+    run.files_total, run.bytes_total = len(rows), sum(r.size for r in rows)
+    despite = finding in archive_known.DESPITE_SIMILAR
+    taken = taken_bytes = 0
+    kept: dict[str, int] = {}
+    seen: set[str] = set()
+    for start in range(0, len(rows), TAKE_PACKAGE):
+        if run.cancel:
+            break
+        package = rows[start:start + TAKE_PACKAGE]
+        busy = await archive_known.open_contents([r.sha256 for r in package])
+        # Before the copies are there: the inbox may be read at any moment.
+        await _store_rows({r.id: {"accept_similar": despite} for r in package if r.sha256 not in busy})
+        for r in package:
+            if run.cancel:
+                break
+            run.current = relative(r.path)
+            run.files_done += 1
+            run.bytes_done += r.size
+            user_actions.progress(run.action, run.files_done, run.files_total)
+            if r.sha256 in busy or r.sha256 in seen:
+                # In hand already, or the same picture a second time in this folder.
+                kept["in_hand"] = kept.get("in_hand", 0) + 1
+                await _store_rows({r.id: {"finding": "pending", "detail": {"state": "in_hand"}, "note": None}})
+                continue
+            if not await asyncio.to_thread(_unchanged_blocking, r.path, r.size, r.mtime_ns):
+                kept["changed"] = kept.get("changed", 0) + 1
+                await _store_rows({r.id: {"note": "changed_not_taken", "accept_similar": False}})
+                continue
+            try:
+                copied = await fileops.copy_from_archive(
+                    r.path, _inbox_dir(inbox["path"], run.folder, r.path), sha256=r.sha256, actor="user:archive",
+                    reason="aus der alten Ablage übernommen")
+            except fileops.StorageUnavailable:
+                raise
+            except fileops.FileOpError as exc:
+                kept["failed"] = kept.get("failed", 0) + 1
+                await _store_rows({r.id: {"note": str(exc)[:300], "accept_similar": False}})
+                continue
+            seen.add(r.sha256)
+            await _store_rows({r.id: {"finding": "pending", "taken_at": datetime.now(), "note": None,
+                                      "detail": {"state": "inbox", "copy": copied.location}}})
+            taken += 1
+            taken_bytes += r.size
+    return {"mode": "take", "taken": taken, "taken_bytes": taken_bytes, "kept": kept, "candidates": len(rows),
+            "finding": finding, "inbox": inbox["path"]}
+
+
+# ---------------------------------------------------------------------------
 # Starting, status
 # ---------------------------------------------------------------------------
 
@@ -512,10 +640,11 @@ async def _store_result(kind: str, run: _Run, result: dict | None, error: str | 
         await session.commit()
 
 
-async def _work(run: _Run, prune: bool):
+async def _work(run: _Run, job):
+    """Carry out `job(api_key)`: the check, the removal or the take-over."""
     global _run
     _run = run
-    what = "Prüfung" if run.kind == "check" else "Löschen"
+    what = {"check": "Prüfung", "delete": "Löschen", "take": "Übernehmen in den Eingang"}[run.kind]
     await log_info(LOG_SOURCE, f"Alte Ablage: {what} beginnt: {relative(run.folder) or '/'}",
                    f"{run.folder}, Konto {run.account or 'Einstellungen'}")
     result = error = None
@@ -523,7 +652,7 @@ async def _work(run: _Run, prune: bool):
         api_key = await _api_key(run.account)
         # A wrong key or an Immich that does not answer shows before hours of reading.
         await immich_client.check_checksums(["A" * 27 + "="], api_key=api_key)
-        result = await (_check(run, api_key) if run.kind == "check" else _delete(run, api_key, prune))
+        result = await job(api_key)
     except Refused as exc:
         error = exc.code
     except Exception as exc:
@@ -545,6 +674,13 @@ async def _work(run: _Run, prune: bool):
         found = (await counts(run.folder)).get("in_immich", {}).get("files", 0)
         return user_actions.note("check_cancelled" if run.cancel else "check_done", "info" if run.cancel else "success",
                                  files=result["files"], found=found)
+    if run.kind == "take":
+        await log_info(LOG_SOURCE, f"Alte Ablage: Übernehmen {'abgebrochen' if run.cancel else 'fertig'}: "
+                                   f"{relative(run.folder) or '/'}",
+                       f"{result['taken']} von {result['candidates']} nach {result['inbox']} kopiert "
+                       f"({result['taken_bytes'] // 2**20} MB), übersprungen {result['kept'] or 0}; {took}")
+        return user_actions.note("take_cancelled" if run.cancel else "take_done", "info" if run.cancel else "success",
+                                 taken=result["taken"], kept=sum(result["kept"].values()), inbox=result["inbox"])
     await log_info(LOG_SOURCE, f"Alte Ablage: Löschen {'abgebrochen' if run.cancel else 'fertig'}: "
                                f"{relative(run.folder) or '/'}",
                    f"{result['deleted']} von {result['candidates']} gelöscht "
@@ -565,7 +701,7 @@ async def start_check(rel: str, account: int) -> dict:
     await _api_key(account)
     action = user_actions.new(PAGE, "archive_check", relative(folder) or "/", [ACTION_KEY], lane=LANE)
     run = _Run("check", folder, account, action)
-    return user_actions.start(action, lambda: _work(run, False))
+    return user_actions.start(action, lambda: _work(run, lambda api_key: _check(run, api_key)))
 
 
 async def start_delete(rel: str, account: int, expected: int, prune: bool) -> dict:
@@ -580,7 +716,36 @@ async def start_delete(rel: str, account: int, expected: int, prune: bool) -> di
         raise Refused("changed", expected=expected, found=found)
     action = user_actions.new(PAGE, "archive_delete", relative(folder) or "/", [ACTION_KEY], lane=LANE)
     run = _Run("delete", folder, account, action)
-    return user_actions.start(action, lambda: _work(run, prune))
+    return user_actions.start(action, lambda: _work(run, lambda api_key: _delete(run, api_key, prune)))
+
+
+async def start_take(rel: str, account: int, finding: str, ids: list[int] | None, expected: int,
+                     inbox_id: int) -> dict:
+    """Copy files of the last check into an inbox: those of `ids`, or all of
+    one finding. Refused when their number is no longer the one shown."""
+    if _busy():
+        raise Refused("busy")
+    folder = await resolve_folder(rel)
+    await _api_key(account)
+    if finding not in archive_known.TAKEABLE:
+        raise Refused("nothing_to_take")
+    inbox = next((i for i in await inboxes() if i["id"] == inbox_id), None)
+    if inbox is None:
+        raise Refused("inbox_missing")
+    problem = await storage.unavailable([inbox["path"]])
+    if problem is not None or not await asyncio.to_thread(os.path.isdir, inbox["path"]):
+        raise Refused("inbox_unavailable", inbox=inbox["path"])
+    rows = await _takeable(folder, account, finding, ids)
+    if not rows:
+        raise Refused("nothing_to_take")
+    if len(rows) != expected:
+        raise Refused("changed", expected=expected, found=len(rows))
+    free = (await asyncio.to_thread(shutil.disk_usage, inbox["path"])).free
+    if free < sum(r.size for r in rows) + TAKE_RESERVE:
+        raise Refused("no_space", inbox=inbox["path"])
+    action = user_actions.new(PAGE, "archive_take", relative(folder) or "/", [ACTION_KEY], lane=LANE)
+    run = _Run("take", folder, account, action)
+    return user_actions.start(action, lambda: _work(run, lambda _key: _take(run, rows, finding, inbox)))
 
 
 def cancel() -> bool:
@@ -618,8 +783,21 @@ async def last_results() -> dict:
     async with async_session() as session:
         rows = (await session.execute(select(MaintenanceResult).where(MaintenanceResult.task == "archive"))
                 ).scalars().all()
-    return {r.key.split(":", 1)[1]: {"finished": r.finished_at.isoformat(timespec="seconds") if r.finished_at else None,
+    out = {r.key.split(":", 1)[1]: {"finished": r.finished_at.isoformat(timespec="seconds") if r.finished_at else None,
                                     "error": r.error, **(r.result or {})} for r in rows}
+    if "check" in out and out["check"].get("folder") is not None:
+        # As of now: deleting and taking over change what the check found.
+        folder = os.path.normpath(os.path.join(ARCHIVE_ROOT, out["check"]["folder"]))
+        out["check"].update(counts=await counts(folder), recheck=await old_rows(folder))
+    return out
+
+
+async def old_rows(folder: str) -> int:
+    """Files of an earlier version's check that say "missing" without the
+    register having been asked: a new check looks them up."""
+    async with async_session() as session:
+        return (await session.execute(select(func.count()).select_from(ArchiveFile).where(
+            _under(folder), ArchiveFile.finding == "missing", ArchiveFile.sha256.is_(None)))).scalar() or 0
 
 
 async def status() -> dict:
@@ -630,8 +808,9 @@ SORTS = {"path": ArchiveFile.path, "size": ArchiveFile.size}
 
 
 async def files_page(rel: str, finding: str, page: int, per_page: int = 100, sort: str = "path",
-                     desc: bool = False) -> dict:
-    """One page of the files below a folder, of one finding or all."""
+                     desc: bool = False, texts: dict | None = None) -> dict:
+    """One page of the files below a folder, of one finding or all. `texts`:
+    the page's i18n section, for what is known about a file."""
     folder = os.path.normpath(os.path.join(ARCHIVE_ROOT, (rel or "").strip().lstrip("/")))
     if not _inside(folder, ARCHIVE_ROOT):
         folder = ARCHIVE_ROOT
@@ -646,11 +825,22 @@ async def files_page(rel: str, finding: str, page: int, per_page: int = 100, sor
         rows = (await session.execute(
             select(ArchiveFile).where(*where).order_by(column.desc() if desc else column, ArchiveFile.path)
             .offset((page - 1) * per_page).limit(per_page))).scalars().all()
+        sizes = (await session.execute(select(ArchiveFile.path, ArchiveFile.size).where(
+            *where, ArchiveFile.sha256.is_not(None)))).all() if finding in archive_known.TAKEABLE else []
     web = await immich_client.get_immich_web_url()
+
+    def asset_url(r):
+        asset = r.asset_id or (r.detail or {}).get("asset")
+        return f"{web}/photos/{asset}" if asset and web and r.finding != "missing" else None
+
+    take = [size for path, size in sizes if _can_take(path, size)]
     return {"folder": relative(folder), "finding": finding if finding in FINDINGS else "", "page": page,
             "pages": pages, "total": total, "counts": await counts(folder),
-            "files": [{"path": os.path.relpath(r.path, folder), "size": r.size, "finding": r.finding,
-                       "note": r.note, "asset_url": f"{web}/photos/{r.asset_id}" if r.asset_id and web else None,
+            "take": {"files": len(take), "bytes": sum(take)},
+            "files": [{"id": r.id, "path": os.path.relpath(r.path, folder), "size": r.size, "finding": r.finding,
+                       "note": r.note, "known": archive_known.describe(r.detail, texts or {}),
+                       "take": r.finding in archive_known.TAKEABLE and bool(r.sha256) and _can_take(r.path, r.size),
+                       "asset_url": asset_url(r),
                        "checked": r.checked_at.isoformat(timespec="seconds") if r.checked_at else None,
                        "deleted": r.deleted_at.isoformat(timespec="seconds") if r.deleted_at else None}
                       for r in rows]}

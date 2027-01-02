@@ -88,6 +88,12 @@ async def _migrate_columns(conn):
         # Tag groups (tag_groups.py): off for every existing set.
         ("processing_sets", "tag_groups",
          "ALTER TABLE processing_sets ADD COLUMN tag_groups BOOLEAN DEFAULT 0"),
+        # Old archive: what MediaAssistant knows about a file, taking it over.
+        ("archive_files", "sha256", "ALTER TABLE archive_files ADD COLUMN sha256 TEXT"),
+        ("archive_files", "detail", "ALTER TABLE archive_files ADD COLUMN detail JSON"),
+        ("archive_files", "taken_at", "ALTER TABLE archive_files ADD COLUMN taken_at DATETIME"),
+        ("archive_files", "accept_similar",
+         "ALTER TABLE archive_files ADD COLUMN accept_similar BOOLEAN DEFAULT 0"),
     ]
     added = set()
     for table, column, sql in migrations:
@@ -157,6 +163,9 @@ async def _migrate_columns(conn):
         "WHERE state IN ('pending', 'preparing', 'queued', 'running')",
         # Trash reason of a copy (job_view): copy_id OR dst_copy_id.
         "CREATE INDEX IF NOT EXISTS idx_file_ops_dst_copy ON file_ops(dst_copy_id)",
+        # IA-02 asks for every job whether the user took its content from the
+        # old archive although a similar picture is there.
+        "CREATE INDEX IF NOT EXISTS idx_archive_files_sha256 ON archive_files(sha256)",
         # No query filters module runs by status alone.
         "DROP INDEX IF EXISTS idx_module_runs_status",
         # The file-operation ledger is append-only (see models.FileOp).

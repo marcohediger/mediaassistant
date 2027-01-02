@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from fastapi import APIRouter, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import or_, select, update
 
@@ -379,6 +380,13 @@ async def _img_info_from_immich(asset_id: str, *, api_key: str | None = None) ->
     return info
 
 
+def _has_separate_shots(jobs) -> bool:
+    """Did the same camera take two of these pictures at different moments?"""
+    from pipeline.step_ia02_duplicates import seconds_apart
+    shots = [(j.step_result or {}).get("IA-01") or {} for j in jobs]
+    return any(seconds_apart(a, b) for i, a in enumerate(shots) for b in shots[i + 1:])
+
+
 async def _build_group_index() -> tuple[list[dict], dict[str, "Job"]]:
     """Build lightweight group index without EXIF data (fast)."""
     async with async_session() as session:
@@ -461,7 +469,11 @@ async def _build_group_index() -> tuple[list[dict], dict[str, "Job"]]:
                 os.path.splitext(jobs_by_key[k].filename or "")[1].lower() in VIDEO_EXTENSIONS
                 for k in valid_keys
             )
-            if video_review:
+            # Two shots of the same camera at different moments are two
+            # pictures, also with the same pHash: a series (live 2026-12-18:
+            # 146 of them set aside by batch clean). The user decides.
+            series_review = not all_exact and _has_separate_shots([jobs_by_key[k] for k in valid_keys])
+            if video_review or series_review:
                 safe_for_batch = False
 
             groups.append({
@@ -471,6 +483,7 @@ async def _build_group_index() -> tuple[list[dict], dict[str, "Job"]]:
                 "all_exact": all_exact,
                 "safe_for_batch": safe_for_batch,
                 "video_review": video_review,
+                "series_review": series_review,
                 "is_immich_duplicate": has_immich,
             })
 
@@ -570,6 +583,7 @@ async def _build_duplicate_groups() -> list[dict]:
             "count": g["count"],
             "all_exact": g["all_exact"],
             "video_review": g.get("video_review", False),
+            "series_review": g.get("series_review", False),
             "is_immich_duplicate": g["is_immich_duplicate"],
         })
 
@@ -606,17 +620,18 @@ async def api_duplicate_groups(request: Request):
             "count": g["count"],
             "all_exact": g["all_exact"],
             "video_review": g.get("video_review", False),
+            "series_review": g.get("series_review", False),
             "is_immich_duplicate": g["is_immich_duplicate"],
         })
 
-    return JSONResponse({
+    return JSONResponse(jsonable_encoder({  # the members carry datetimes
         "groups": groups,
         "total_groups": total,
         "exact_groups": exact_count,
         "page": page,
         "per_page": per_page,
         "total_pages": (total + per_page - 1) // per_page if total else 0,
-    })
+    }))
 
 
 def _size_label(size: int) -> str:
@@ -769,6 +784,7 @@ async def duplicates_page(request: Request):
             "count": g["count"],
             "all_exact": g["all_exact"],
             "video_review": g.get("video_review", False),
+            "series_review": g.get("series_review", False),
             "is_immich_duplicate": g["is_immich_duplicate"],
         })
     page_exact_groups = sum(1 for g in page_groups if g.get("safe_for_batch", g.get("all_exact")))
@@ -2345,7 +2361,9 @@ async def _run_batch_clean(page: int):
         left_out = [g for g in page_groups if not g.get("safe_for_batch", g.get("all_exact"))]
         _batch_progress["skipped"] += len(left_out)
         left_out_reasons = [f"{g['original_key']}: "
-                            + ("Videos, nur ein Standbild verglichen" if g.get("video_review") else "ähnliche Bilder")
+                            + ("Videos, nur ein Standbild verglichen" if g.get("video_review")
+                               else "eigene Aufnahmen, zu verschiedenen Zeiten gemacht" if g.get("series_review")
+                               else "ähnliche Bilder")
                             + ", nicht automatisch — bitte selbst vergleichen"
                             for g in left_out[:20]]
         _batch_progress["total"] = len(safe_groups)

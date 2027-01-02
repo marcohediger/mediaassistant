@@ -1,5 +1,67 @@
 # Changelog
 
+## v3.12.0 — 2027-01-02
+
+### UI: „Alte Ablage aufräumen“ sagt, warum etwas fehlt, und übernimmt es in den Eingang
+
+Bisher hiess es nur „Nicht in Immich“. Auf Live waren das im ersten geprüften
+Ordner 30 Bilder, und alle waren längst aufgenommen: MediaAssistant hatte sie
+als ähnlich aussortiert und ein anderes Bild behalten. Einfach noch einmal in
+den Eingang kopiert, wären sie wieder als Duplikat geendet.
+
+- **Der Grund steht dabei:** Die Prüfung schlägt jede fehlende Datei in den
+  eigenen Aufzeichnungen nach und unterscheidet „Nicht in Immich“ (noch nicht
+  aufgenommen), „Ähnliche Aufnahme“ (eigenes Bild derselben Kamera, als
+  Duplikat aussortiert), „Andere Fassung vorhanden“ (dasselbe Bild ist in einer
+  anderen Datei da) und „Noch in Arbeit“. Die Liste nennt das behaltene Bild
+  mit Link, den Zeitabstand oder beide Grössen.
+- **In den Eingang übernehmen:** Alle Dateien mit einem dieser Ergebnisse oder
+  die ausgewählten. Sie werden mit ihren Ordnern kopiert und normal
+  verarbeitet. In der alten Ablage bleiben sie, bis eine neue Prüfung sie in
+  Immich findet. Gleicher Inhalt geht nur einmal mit, und was seit der Prüfung
+  geändert wurde, bleibt liegen.
+- **Nicht noch einmal aussortiert:** Wer eine ähnliche Aufnahme oder andere
+  Fassung übernimmt, will sie behalten. Für genau diesen Inhalt überspringt die
+  Duplikat-Prüfung den Vergleich nach Ähnlichkeit. Gleiche Dateien erkennt sie
+  weiterhin.
+- **Frühere Prüfungen:** Die Seite weist darauf hin, wenn der Grund noch fehlt.
+  Eine neue Prüfung liest dann nur die fehlenden Dateien noch einmal.
+
+### Fix: „Automatisch bereinigen“ räumte eigene Aufnahmen einer Serie weg
+
+Zwei Bilder derselben Kamera, Sekunden bis Minuten nacheinander aufgenommen,
+können denselben Bild-Fingerabdruck haben. „Automatisch bereinigen“ behielt
+davon nur eines. Auf Live traf das 146 Bilder. Was davon noch in der alten
+Ablage liegt, lässt sich mit dem neuen Knopf zurückholen.
+
+- Hat dieselbe Kamera zwei Bilder einer Gruppe zu verschiedenen Zeiten
+  aufgenommen, lässt „Automatisch bereinigen“ die Gruppe aus. Auf der
+  Duplikat-Seite steht dort „Eigene Aufnahmen · selbst prüfen“.
+- Kleinere Fassungen desselben Bilds räumt es weiterhin auf.
+
+### Fix: „Schreibweisen zusammenführen“ verlor Übersetzungen eines ganzen Pakets
+
+Die KI bekommt die Tags als nummerierte Liste, 40 auf einmal. Manche Modelle
+schreiben die Nummer in die Antwort mit, also „32. Beach“ statt „Beach“.
+MediaAssistant erkannte dann keinen einzigen Namen wieder und verwarf das Paket,
+ohne es zu melden. Aufgefallen beim Testen mit `qwen3.5-9b`.
+
+- Die Nummer gehört nicht mehr zum Namen. Tags, die selbst mit einer Nummer
+  beginnen, bleiben ganz.
+- Enthält eine Antwort keinen Namen der Liste, fragt MediaAssistant noch einmal in
+  kleineren Paketen und zählt mit, was ohne Antwort bleibt.
+
+**Noch offen:** Braucht ein langsames Modell für ein Paket länger als das
+Zeitlimit der KI (120 s), bricht das Übersetzen ab und die KI gilt als nicht
+erreichbar. Es fehlen dann Vorschläge, zusammengeführt wird nichts Falsches. Das
+war schon vorher so und wird in der nächsten Version behoben.
+
+Nebenbei behoben: `/api/duplicates/groups` antwortete mit einem Fehler 500. Die
+Seite selbst benutzt diese Schnittstelle nicht.
+
+Neue E2E-Story **US-49**, dazu Teil T in `test_archive.py` mit einem Fall je Grund
+und drei Prüfungen in `test_tag_merge.py` mit der aufgezeichneten Antwort.
+
 ## v3.11.12 — 2027-01-01
 
 ### Fix: Gleiche Dateien, gleichzeitig verarbeitet, galten als Duplikat voneinander

@@ -396,6 +396,22 @@ async def ai_repair(name: str, context: list[str], *, reasons: str = "German") -
     return fits(name, word), reason
 
 
+_NUMBERED = re.compile(r"(\d+)\.\s+(.+)", re.S)
+
+
+def _as_listed(foreign: str, own: str, names: list[str]) -> tuple[str, str] | None:
+    """An entry of foreign_batch's answer with the name as it was given. The
+    AI now and then repeats the number of the list with it (measured with
+    qwen3.5-9b: a whole batch of "32. Beach"). None: not a name of the list."""
+    if foreign in names:
+        return foreign, own
+    found = _NUMBERED.fullmatch(foreign)
+    n = int(found.group(1)) if found else 0
+    if not 0 < n <= len(names) or names[n - 1] != found.group(2):
+        return None
+    return names[n - 1], own.removeprefix(f"{n}.").strip()
+
+
 async def foreign_batch(names: list[str], lang) -> dict[str, str]:
     """Name in another language -> keyword in the language of the content
     (content_language.Language), for one batch of names.
@@ -418,11 +434,13 @@ async def foreign_batch(names: list[str], lang) -> dict[str, str]:
     pairs = _pairs(content)
     if not pairs:
         raise ValueError(f"keine Einträge in der Antwort: {content[:120]!r}")
-    wanted = set(names)
+    listed = [e for e in (_as_listed(f.strip(), o.strip(), names) for f, o in pairs) if e]
+    if not listed:
+        raise ValueError(f"kein Name der Liste in der Antwort: {content[:120]!r}")
     out = {}
-    for foreign, own in pairs:
-        foreign, own = foreign.strip(), lang.fix(own.strip())
-        if foreign in wanted and own and len(own) <= 80 and "/" not in own \
+    for foreign, own in listed:
+        own = lang.fix(own)
+        if own and len(own) <= 80 and "/" not in own \
                 and not is_damaged(own) and strict_key(own) != strict_key(foreign):
             out[foreign] = own
     return out

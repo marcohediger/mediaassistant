@@ -437,7 +437,8 @@ muss noch die gelesene sein (Grösse, Änderungszeit); nie in einem Ordner von
 MediaAssistant und nie ein Exemplar aus dem Register; Protokoll und Systemlog
 je Datei; Starten nur auf der Seite hinter dem Login, die Diagnose liest nur.
 Originale aus dem direkten Schreibmodus haben eine andere Prüfsumme und
-bleiben liegen.
+bleiben liegen („Andere Fassung vorhanden“). Was Immich nicht hat, kopiert die
+Seite auf Wunsch in einen Eingang (v3.12.0); das Original bleibt dabei liegen.
 
 **Nicht abgesichert:** ein Bild, das der Nutzer danach in Immich löscht und
 dessen Papierkorb Immich leert. Dafür braucht es eine Sicherung von Immich.

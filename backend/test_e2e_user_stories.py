@@ -4041,8 +4041,9 @@ async def test_us43_old_archive():
         status, msg = await ma_form("/tools/ablage/check", {"folder": name, "account": "0"})
         res = (await archive_check.last_results()).get("check") or {}
         counts = {k: v["files"] for k, v in (res.get("counts") or {}).items()}
-        check("US43-02 Prüfen: das Original aus dem Sidecar-Modus ist in Immich, die anderen nicht",
-              msg.get("msg") == "check_done" and counts == {"in_immich": 1, "missing": 2}, f"{msg} {counts}")
+        check("US43-02 Prüfen: das Original aus dem Sidecar-Modus ist in Immich, aus dem direkten in anderer Fassung",
+              msg.get("msg") == "check_done" and counts == {"in_immich": 1, "version": 1, "missing": 1},
+              f"{msg} {counts}")
         async with async_session() as s:
             row = (await s.execute(select(ArchiveFile).where(ArchiveFile.path == originals["sidecar"]))).scalar()
         check("US43-03 … mit dem Asset des Jobs", row is not None and row.asset_id == jobs["sidecar"].immich_asset_id)
@@ -4068,6 +4069,218 @@ async def test_us43_old_archive():
         shutil.rmtree(archive, ignore_errors=True)
         if created_root and os.path.isdir(root) and not os.listdir(root):
             os.rmdir(root)
+
+
+async def batch_clean_only(keys):
+    """"Automatisch bereinigen" for the groups of these jobs (the dev
+    database has others, which a test must not resolve); their index entries
+    as they were before, and the summary."""
+    import routers.duplicates as dup
+    real_index = dup._build_group_index
+
+    async def own_groups():
+        index, by_key = await real_index()
+        return [g for g in index if set(keys) & set(g["member_keys"])], by_key
+
+    before, _ = await own_groups()
+    dup._build_group_index = own_groups
+    dup._batch_progress = {"running": True, "kept": 0, "deleted": 0, "errors": 0, "skipped": 0,
+                           "total": 0, "current": 0, "done": False, "page": 1}
+    try:
+        await dup._run_batch_clean(1)
+    finally:
+        dup._build_group_index = real_index
+    return before, dict(dup._batch_progress)
+
+
+async def test_us49_take_from_archive():
+    """US-49: pictures of the old archive that Immich does not hold (live
+    2027-01-02: 30 of one folder). All had been read in and set aside as
+    similar — 14 a smaller version of a picture in Immich, 16 shots of their
+    own, seconds apart. The check says so; the user takes the ones wanted
+    into the inbox, and they are not set aside again."""
+    print("\n-- US-49: Alte Ablage: was fehlt, in den Eingang übernehmen --")
+    import subprocess
+    import archive_check
+    import worker
+    from PIL import Image
+    from database import async_session
+    from inputs.inbox import scan_set
+    from models import ArchiveFile, InboxDirectory, Job, MaintenanceResult, ProcessingSet
+    from sqlalchemy import delete, select, update
+    from test_support.invariants import check_no_file_lost
+    root = archive_check.ARCHIVE_ROOT
+    created_root = not os.path.isdir(root)
+    name = f"__e2e_us49_{TS}"
+    archive, folder = f"{root}/{name}", f"Firma{TS}"
+    inbox = f"{E2E_ROOT}/us49_eingang"
+    os.makedirs(inbox, exist_ok=True)
+    async with async_session() as s:
+        saved = [(r.key, r.task, r.started_at, r.finished_at, r.error, r.result) for r in (await s.execute(
+            select(MaintenanceResult).where(MaintenanceResult.task == "archive"))).scalars().all()]
+
+    def shot(src, dst, when, size=None, quality=90):
+        """The scene of `src`, taken at `when` by the same camera."""
+        img = Image.open(src)
+        (img.resize(size) if size else img).save(dst, "JPEG", quality=quality)
+        subprocess.run(["exiftool", "-overwrite_original", "-q", "-Make=E2E", "-Model=US49",
+                        f"-DateTimeOriginal=2025:06:15 {when}", dst], check=True, capture_output=True)
+        return dst
+
+    async def process(path, set_id):
+        CLEANUP_FILES.append(path)
+        job = await get_job(await create_and_run_job(os.path.basename(path), path, use_immich=True, set_id=set_id))
+        if job.immich_asset_id and job.status != "duplicate":
+            CLEANUP_ASSETS.append(job.immich_asset_id)
+        return job
+
+    async def checked():
+        status, msg = await ma_form("/tools/ablage/check", {"folder": f"{name}/{folder}", "account": "0"})
+        res = (await archive_check.last_results()).get("check") or {}
+        async with async_session() as s:
+            rows = {os.path.basename(r.path): r for r in (await s.execute(
+                select(ArchiveFile).where(ArchiveFile.path.like(f"{archive}/%")))).scalars().all()}
+        return msg, {k: v["files"] for k, v in (res.get("counts") or {}).items()}, rows
+
+    async def listed(finding):
+        import httpx
+        async with httpx.AsyncClient(timeout=60) as c:
+            return (await c.get(f"{MA_URL}/tools/ablage/api/files",
+                                params={"folder": f"{name}/{folder}", "finding": finding})).json()
+
+    async with RerunStage():
+        try:
+            set_id = await e2e_set("us49", target_mode="immich", write_mode="sidecar")
+            async with async_session() as s:
+                await s.execute(update(ProcessingSet).where(ProcessingSet.id == set_id).values(
+                    active=True, folder_tag_mode="nested", folder_albums=True))
+                s.add(InboxDirectory(set_id=set_id, path=inbox, label=f"E2E-US49-{TS}", active=True))
+                await s.commit()
+            scene = f"{E2E_ROOT}/us49_scene.jpg"
+            make_unique_jpg(scene)
+            os.makedirs(f"{archive}/{folder}/Serie", exist_ok=True)
+            old = {"gross": shot(scene, f"{archive}/{folder}/IMG_{TS}_gross.jpg", "10:00:00"),
+                   "klein": shot(scene, f"{archive}/{folder}/IMG_{TS}_klein.jpg", "10:00:00", (320, 240)),
+                   "serie": shot(scene, f"{archive}/{folder}/Serie/IMG_{TS}_serie.jpg", "10:00:07", quality=86),
+                   "neu": f"{archive}/{folder}/Serie/IMG_{TS}_neu.jpg"}
+            noise_jpg(old["neu"])
+            _FOLDER_STORIES["albums"] += [f"{folder} Serie", folder]
+
+            jobs = {}
+            with replaced_step("IA-05", ai_stand_in()):
+                for key in ("gross", "klein"):
+                    jobs[key] = await process(shutil.copy2(old[key], f"{INBOX}/{os.path.basename(old[key])}"), set_id)
+                big = jobs["gross"]
+                check("US49-01 Vorbereitung: grosses Bild in Immich, kleines als ähnlich erkannt",
+                      big.immich_asset_id and jobs["klein"].status == "duplicate"
+                      and jobs["klein"].step_result["IA-02"].get("match_type") == "similar",
+                      f"{big.status} {jobs['klein'].status} {jobs['klein'].step_result.get('IA-02')}")
+                group, done = await batch_clean_only({big.debug_key, jobs["klein"].debug_key})
+                check("US49-02 „Automatisch bereinigen“ räumt die kleinere Fassung weg",
+                      (await get_job(jobs["klein"].id)).status == "deleted" and done["deleted"] == 1
+                      and not group[0]["series_review"], f"{group} {done}")
+
+                jobs["serie"] = await process(shutil.copy2(old["serie"], f"{INBOX}/{os.path.basename(old['serie'])}"), set_id)
+                group, done = await batch_clean_only({big.debug_key, jobs["serie"].debug_key})
+                check("US49-03 … aber nicht das Bild, das dieselbe Kamera 7 s später gemacht hat",
+                      (await get_job(jobs["serie"].id)).status == "duplicate" and len(group) == 1
+                      and group[0]["series_review"] and not group[0]["safe_for_batch"] and done["skipped"] == 1,
+                      f"{jobs['serie'].status} {jobs['serie'].step_result.get('IA-02')} {group} {done}")
+                import httpx
+                async with httpx.AsyncClient(timeout=60) as c:
+                    async def groups_page(n):
+                        return (await c.get(f"{MA_URL}/api/duplicates/groups", params={"per_page": 50, "page": n})).json()
+                    pages = [await groups_page(1)]
+                    pages += await asyncio.gather(*(groups_page(n) for n in range(2, pages[0]["total_pages"] + 1)))
+                mine = [g for p in pages for g in p["groups"] if g["original_key"] == big.debug_key]
+                check("US49-04 die Duplikat-Seite nennt den Grund", len(mine) == 1 and mine[0]["series_review"] is True,
+                      f"{pages[0]['total_groups']} Gruppen, {[g.get('series_review') for g in mine]}")
+                msg, counts, rows = await checked()
+                check("US49-05 Prüfen, solange es auf der Duplikat-Seite wartet: „Noch in Arbeit“",
+                      msg.get("msg") == "check_done" and rows[os.path.basename(old["serie"])].finding == "pending",
+                      f"{msg} {counts}")
+                # As on live: the user (then batch clean) kept one of the two
+                await ma_form("/api/duplicates/keep", {"keep_key": big.debug_key, "group_key": big.debug_key})
+
+                msg, counts, rows = await checked()
+                by = {k: rows.get(os.path.basename(p)) for k, p in old.items()}
+                check("US49-06 Prüfen nennt den Grund: in Immich, andere Fassung, ähnliche Aufnahme, nie aufgenommen",
+                      {k: r.finding for k, r in by.items()} ==
+                      {"gross": "in_immich", "klein": "version", "serie": "series", "neu": "missing"},
+                      f"{ {k: (r.finding, r.detail) for k, r in by.items()} }")
+                shown = {k: (await listed(k)) for k in ("series", "version", "missing")}
+                check("US49-07 Liste: 7 s nach dem behaltenen Bild, bzw. beide Grössen; Link zum behaltenen Bild",
+                      shown["series"]["files"][0]["known"].startswith("7 s ")
+                      and big.filename in shown["series"]["files"][0]["known"]
+                      and "640 × 480" in shown["version"]["files"][0]["known"]
+                      and "320 × 240" in shown["version"]["files"][0]["known"]
+                      and str(shown["series"]["files"][0]["asset_url"]).endswith(big.immich_asset_id)
+                      and shown["missing"]["files"][0]["known"] == ""
+                      and all(v["take"]["files"] == 1 for v in shown.values()),
+                      f"{[v['files'][0] for v in shown.values()]}")
+
+                async with async_session() as s:
+                    inbox_id = (await s.execute(select(InboxDirectory.id).where(InboxDirectory.path == inbox))).scalar()
+                form = {"folder": f"{name}/{folder}", "account": "0", "inbox": str(inbox_id)}
+                status, msg = await ma_form("/tools/ablage/take", {**form, "finding": "series", "expected": "2"})
+                check("US49-08 andere Anzahl als gezeigt: abgelehnt, nichts kopiert",
+                      msg.get("msg") == "changed" and not os.path.isdir(f"{inbox}/{folder}"), str(msg))
+                status, msg = await ma_form("/tools/ablage/take", {**form, "finding": "series", "expected": "1"})
+                status, msg2 = await ma_form("/tools/ablage/take", {
+                    **form, "finding": "missing", "expected": "1", "ids": str(by["neu"].id)})
+                landed = {k: f"{inbox}/{folder}/Serie/{os.path.basename(old[k])}" for k in ("serie", "neu")}
+                check("US49-09 Übernehmen (alle bzw. ausgewählte): mit Ordnern im Eingang, Original bleibt",
+                      msg.get("msg") == "take_done" and msg2.get("msg") == "take_done"
+                      and all(os.path.isfile(p) and sha256(p) == sha256(old[k]) for k, p in landed.items())
+                      and not os.path.exists(f"{inbox}/{folder}/{os.path.basename(old['klein'])}"), f"{msg} {msg2}")
+                msg, counts, rows = await checked()
+                check("US49-10 eine Prüfung, bevor der Eingang gelesen ist: „Noch in Arbeit“, nicht noch einmal anbieten",
+                      counts == {"in_immich": 1, "version": 1, "pending": 2}, f"{counts}")
+
+                async with async_session() as s:
+                    ps = await s.get(ProcessingSet, set_id)
+                    queued = await scan_set(ps)
+                    ids = (await s.execute(select(Job.id).where(Job.source_inbox_path == inbox))).scalars().all()
+                CLEANUP_JOBS.extend(ids)
+                for jid in ids:
+                    await worker._run_job(jid, "us49", f"us49-{jid}")
+                new = {j.filename: j for j in [await get_job(i) for i in ids]}
+                CLEANUP_ASSETS.extend(j.immich_asset_id for j in new.values() if j.immich_asset_id)
+                serie, neu = (new.get(os.path.basename(old[k])) for k in ("serie", "neu"))
+                check("US49-11 der Eingang liest beide, das Bild der Serie wird nicht wieder Duplikat",
+                      queued == 2 and serie is not None and serie.status in ("done", "review")
+                      and serie.immich_asset_id and serie.immich_asset_id != big.immich_asset_id
+                      and serie.step_result["IA-02"].get("similar_accepted") is True and bool(serie.phash),
+                      f"{queued} {serie and (serie.status, serie.error_message, serie.step_result.get('IA-02'))}")
+                check("US49-12 das nie aufgenommene läuft normal durch, mit seinem Ordner",
+                      neu is not None and neu.status in ("done", "review") and bool(neu.immich_asset_id)
+                      and "similar_accepted" not in neu.step_result["IA-02"]
+                      and neu.step_result["IA-02"].get("folder_path") == f"{folder}/Serie",
+                      f"{neu and (neu.status, neu.error_message, neu.step_result.get('IA-02'))}")
+
+                msg, counts, rows = await checked()
+                check("US49-13 neue Prüfung: beide sind jetzt in Immich und lassen sich löschen",
+                      counts == {"in_immich": 3, "version": 1}, f"{counts}")
+
+                # The same scene from elsewhere is still recognised as similar
+                later = await process(shot(scene, f"{INBOX}/us49_spaeter_{TS}.jpg", "10:00:00", quality=70), set_id)
+                check("US49-14 die Ausnahme gilt nur für das übernommene Bild", later.status == "duplicate",
+                      f"{later.status} {later.step_result.get('IA-02')}")
+            res = await check_no_file_lost([big.id, serie.id, neu.id])
+            check("US49-15 Invariante: keine Datei verloren", res.ok, res.summary())
+        finally:
+            async with async_session() as s:
+                await s.execute(delete(InboxDirectory).where(InboxDirectory.path == inbox))
+                await s.execute(update(ProcessingSet).where(ProcessingSet.name == f"E2E us49 {TS}").values(active=False))
+                await s.execute(delete(ArchiveFile).where(ArchiveFile.path.like(f"{archive}/%")))
+                await s.execute(delete(MaintenanceResult).where(MaintenanceResult.task == "archive"))
+                for key, task, started, finished, error, result in saved:
+                    s.add(MaintenanceResult(key=key, task=task, started_at=started, finished_at=finished,
+                                            error=error, result=result))
+                await s.commit()
+            shutil.rmtree(archive, ignore_errors=True)
+            if created_root and os.path.isdir(root) and not os.listdir(root):
+                os.rmdir(root)
 
 
 async def test_us44_tile_facts():
@@ -4773,6 +4986,7 @@ async def main():
         test_us41_unwritable_videos,
         test_us42_shared_donor_file,
         test_us43_old_archive,
+        test_us49_take_from_archive,
         test_us44_tile_facts,
         test_us45_late_upload_answer,
         test_us46_word_is_no_place,

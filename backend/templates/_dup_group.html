@@ -35,6 +35,9 @@
             {% if group.video_review %}
             <span class="ui-badge is-warning" title="{{ d.kind_video_title }}">{{ icon('alert-triangle', 12) }}{{ d.kind_video }}</span>
             {% endif %}
+            {% if group.series_review %}
+            <span class="ui-badge is-warning" title="{{ d.kind_series_title }}">{{ icon('alert-triangle', 12) }}{{ d.kind_series }}</span>
+            {% endif %}
             {% if group.is_immich_duplicate %}
             <span class="ui-badge is-violet" title="{{ d.kind_immich_title }}">{{ icon('cloud', 12) }}{{ d.kind_immich }}</span>
             {% endif %}

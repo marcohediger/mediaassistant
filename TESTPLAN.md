@@ -28,7 +28,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 
 | Skript | Was | Teile / Argumente |
 |---|---|---|
-| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-48 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
+| `test_e2e_user_stories.py` | E2E-User-Stories US-1 … US-49 (Release-Gate, Abschnitt 15) | `us1 us41 …` |
 | `test_startup_imports.py` | Startpfad importierbar: `version`, `main`, `pipeline`, `filewatcher`, Routen; ExifTool ohne CVE-2026-151084; Pakete genau wie in `requirements.txt` (auch am gebauten Image) | — |
 | `test_duplicate_fix.py` | Duplikat-Fix #38, Race-Conditions von `run_pipeline`/`reset_job_for_retry`, zirkuläre Duplikate, gleiche Dateien gleichzeitig (Abschnitt 13) | — |
 | `test_retry_file_lifecycle.py` | Retry-File-Lifecycle gegen echtes Immich (sidecar+direct, Immich+Ablage, error+warning, Datei fehlt, hängender Zustand) | — |
@@ -60,7 +60,7 @@ docker exec mediaassistant-dev python /app/test_e2e_user_stories.py
 | `test_tag_merge.py` | Werkzeuge „Schreibweisen zusammenführen“ und „Leere Tags löschen“ gegen echtes Immich und echte KI | `K S A R E L P D` |
 | `test_place_tags.py` | Werkzeug „Falsche Orte korrigieren“ gegen echtes Immich | `K V A X` |
 | `test_maintenance_results.py` | Ergebnisse der Werkzeuge und der Wartung über die Diagnose-API (`?task=`, `?status=&since=`), zu Unrecht Verwaiste | `B T O R A W` |
-| `test_archive.py` | Werkzeug „Alte Ablage aufräumen“: Seite, Prüfen, Löschen, Diagnose, `fileops`-Sperre, Abbrechen | `P C D G F X` |
+| `test_archive.py` | Werkzeug „Alte Ablage aufräumen“: Seite, Prüfen, Löschen, Diagnose, `fileops`-Sperre, Abbrechen; warum etwas nicht in Immich ist und Übernehmen in den Eingang (T) | `P C D G F X T` |
 | `test_immich_dedup.py` | Duplikat-Auflösung mit echtem Immich (geteiltes Asset, Übertragung, Analyse-Kopie, Altbestand, „Alle löschen“) | `D6 … D14` |
 | `test_dup_page_errors.py` | Duplikat-Seite und Duplikat-Fehler gegen echtes Immich | `L P M C V T A I` |
 | `test_keep_flow.py` | „Behalten“ und „Kein Duplikat“ mit alten `folder_tags`, echte Router-Funktionen | — |
@@ -695,7 +695,7 @@ Die Werkzeuge im Register „Werkzeuge“ (`/tools`) und ihre Tests:
 | Tags in Gruppen umstellen | `routers/tools.py` `/tools/groups/*`, `tag_groups_migration.py` | `test_tag_groups.py` m, US-22 |
 | Papierkorb (Wiederherstellen) | `routers/history.py` `/tools/papierkorb` | `test_history_view.py` |
 | Bestandsprüfung | `routers/history.py` `/tools/bestand` | `test_history_view.py` |
-| Alte Ablage aufräumen | `routers/archive.py` `/tools/ablage`, `archive_check.py` | `test_archive.py` P C D G F X, US-43 |
+| Alte Ablage aufräumen | `routers/archive.py` `/tools/ablage`, `archive_check.py`, `archive_known.py` | `test_archive.py` P C D G F X T, US-43, US-49 |
 
 **Löschen nach Muster**
 
@@ -1306,9 +1306,10 @@ Offene Lücken, priorisiert nach **Daten-Verlust-Risiko** und **Live-Frequenz**:
 | US-40 | Knöpfe im Hintergrund | sofort beantwortet, „In Bearbeitung“, zweiter Klick abgelehnt (`keep_busy`), Aktionen nacheinander |
 | US-41 | Videos ohne Schreibzugriff | `.mts`, `.wmv`, `.webm`, `.m2ts` → eingelesen, KI-Bilder, Tags in Immich (Sidecar bzw. API) bzw. Sidecar in der Ablage, Datei unverändert |
 | US-42 | Spender teilen eine Datei | zwei Duplikate teilen sich eine Datei im Duplikat-Ordner → Auflösen lässt keinen Rest ohne Job; Reparatur beim Start |
-| US-43 | Alte Ablage | Original eines Bilds in Immich (Sidecar-Modus, unverändert hochgeladen) erkannt und gelöscht; die anderen bleiben (direkter Modus: andere Prüfsumme) |
+| US-43 | Alte Ablage | Original eines Bilds in Immich (Sidecar-Modus, unverändert hochgeladen) erkannt und gelöscht; die anderen bleiben (direkter Modus: „Andere Fassung vorhanden“) |
 | US-44 | Angaben auf der Duplikat-Seite | Zwei Videos desselben Motivs, eines kürzer, durch die Pipeline → Seite nennt Dauer und Bildrate beider, das längere hervorgehoben, dazu Codec, Bitrate, Ordner |
 | US-45 | Immich antwortet beim Upload zu spät | Ersetzen gibt auf → Fehler, Bild trotzdem in Immich → Retry erkennt es an der Prüfsumme, gehört dem Job, altes Bild im Papierkorb; neues Bild: MediaAssistant wartet, einmal übertragen |
 | US-46 | Ein Wort, das auch ein Ort ist | „Schreibweisen zusammenführen“ lässt dem Bild von anderswo sein Wort; falscher Ort von 3.11.8 → „Falsche Orte korrigieren“ entfernt ihn und setzt das Wort zurück |
 | US-47 | Hängender Job, Datei schon verschoben | Hänger in IA-08 (Immich, Ablage, Retry direkt), IA-10, IA-02 bzw. Video nach IA-04 → zurück in die Warteschlange, läuft zu Ende, nichts doppelt, keine Datei verloren; Datei wirklich weg → Fehler |
 | US-48 | Gleiche Dateien gleichzeitig | Drei gleiche Bilder, zwei ähnliche Bilder, zwei ähnliche Videos im selben Moment in der Duplikat-Prüfung, Verschieben verzögert → genau eines abgelegt, die anderen seine Duplikate, eine Gruppe auf der Seite; spätere Kopie → Duplikat des abgelegten; keine Datei verloren |
+| US-49 | Alte Ablage: übernehmen | Kleinere Fassung von „Automatisch bereinigen“ weggeräumt, Serienbild derselben Kamera nicht (Seite nennt den Grund); Prüfen nennt je Datei den Grund; Übernehmen kopiert mit Ordnern in den Eingang; das Serienbild wird nicht wieder Duplikat, beide landen in Immich, die nächste Prüfung findet sie; dasselbe Motiv von anderswo bleibt ähnlich |

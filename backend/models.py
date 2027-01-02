@@ -437,6 +437,7 @@ class ArchiveFile(Base):
     __tablename__ = "archive_files"
     __table_args__ = (
         Index("idx_archive_files_finding", "finding", "path"),
+        Index("idx_archive_files_sha256", "sha256"),
     )
 
     id = Column(Integer, primary_key=True)
@@ -444,8 +445,16 @@ class ArchiveFile(Base):
     size = Column(Integer, nullable=False)
     mtime_ns = Column(Integer, nullable=False)
     sha1 = Column(Text)  # base64, as Immich keeps it; NULL when the file could not be read
-    # in_immich / trashed (only in Immich's trash) / missing / unreadable / deleted
+    sha256 = Column(Text)  # as the copy register keeps it; NULL for rows from before v3.12.0
+    # in_immich / trashed (only in Immich's trash) / unreadable / deleted, and
+    # for content Immich does not hold: missing, series, version, pending
+    # (archive_known.py)
     finding = Column(Text, nullable=False)
+    detail = Column(JSON)  # what MediaAssistant knows about the content (archive_known.Known)
+    taken_at = Column(DateTime)  # copied into an inbox
+    # The user took it although a similar picture is there: IA-02 compares
+    # its content only, not its look.
+    accept_similar = Column(Boolean, default=False)
     asset_id = Column(Text)
     account = Column(Integer, nullable=False, default=0)  # immich_users.id, 0 = the key in Settings
     note = Column(Text)  # why a file was not read or not deleted

@@ -114,6 +114,37 @@ def _quality_score(job) -> tuple:
     return (fmt, size_log, pixels, meta, job_id)
 
 
+def _capture_time(ia01: dict) -> datetime | None:
+    try:
+        return datetime.strptime(str(ia01.get("date") or "")[:19], "%Y:%m:%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def seconds_apart(a: dict, b: dict) -> int | None:
+    """How much later `a` was taken than `b` (IA-01 results), in seconds, when
+    the same camera took both at different moments: two pictures, however
+    alike they look. None when it does not say so — another or no camera, no
+    date, or the same second. Live 2026-12-18: 146 shots of a series were
+    set aside because the one before looked the same (pHash distance 0)."""
+    if not a.get("model") or a.get("model") != b.get("model"):
+        return None
+    taken_a, taken_b = _capture_time(a), _capture_time(b)
+    if taken_a is None or taken_b is None:
+        return None
+    return int((taken_a - taken_b).total_seconds()) or None
+
+
+async def _accepted_from_archive(job, session) -> bool:
+    """The user took this content from the old archive although a similar
+    picture is there (archive_check.start_take): compare content only."""
+    if not job.file_hash:
+        return False
+    from models import ArchiveFile
+    return (await session.execute(select(ArchiveFile.id).where(
+        ArchiveFile.sha256 == job.file_hash, ArchiveFile.accept_similar.is_(True)).limit(1))).first() is not None
+
+
 def _compute_phash(filepath: str) -> str | None:
     """Compute perceptual hash for an image file.
 
@@ -275,6 +306,16 @@ async def execute(job, session) -> dict:
             if found:
                 return found
 
+    if await _accepted_from_archive(job, session):
+        # Its pHash is recorded all the same: later pictures are compared with it.
+        phash_str = await asyncio.to_thread(_compute_phash, image_path)
+        if phash_str:
+            job.phash = phash_str
+            await session.commit()
+        await log_info("IA-02", f"{job.debug_key} Ähnliche Bilder nicht verglichen",
+                       "vom Benutzer aus der alten Ablage übernommen, obwohl ein ähnliches Bild da ist")
+        return {"status": "ok", "phash": phash_str, "similar_accepted": True, **await _folder_record(job)}
+
     # --- Stage 1.5: JPG+RAW Paar-Erkennung ---
     # Wenn raw_jpg_keep_both=True → beide Dateien unabhängig verarbeiten (kein Duplikat)
     # Wenn raw_jpg_keep_both=False → Paar als Duplikat erkennen → landet im Review
@@ -395,6 +436,8 @@ async def execute_video_phash(job, session) -> dict | None:
 
     job.phash = phash_str
     await session.commit()
+    if await _accepted_from_archive(job, session):
+        return None
 
     # Check against existing pHashes — only compare videos with videos
     threshold = int(await config_manager.get("duplikat.phash_threshold", 3))

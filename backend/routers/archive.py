@@ -1,5 +1,5 @@
-"""Page "Alte Ablage" (archive_check.py): check an old archive against Immich
-and delete what Immich holds.
+"""Page "Alte Ablage" (archive_check.py): check an old archive against Immich,
+delete what Immich holds, take what it does not into an inbox.
 
 Behind the login like every page. The diagnostics token does not reach these
 routes (auth.EXEMPT_PREFIXES): the diagnostics API only reads the summary.
@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import archive_check
+import archive_known
 import user_actions
 from template_engine import render
 
@@ -34,6 +35,7 @@ async def archive_page(request: Request):
         "accounts": await archive_check.accounts(),
         "archive_root": archive_check.ARCHIVE_ROOT,
         "mounted": archive_check.mounted(),
+        "inboxes": await archive_check.inboxes(),
         "work": user_actions.status(archive_check.PAGE),
     })
 
@@ -50,13 +52,14 @@ async def archive_folders(path: str = ""):
 
 @router.get("/api/files")
 async def archive_files(folder: str = "", finding: str = "", page: int = 1, sort: str = "path", desc: int = 0):
-    return JSONResponse(await archive_check.files_page(folder, finding, page, sort=sort, desc=bool(desc)))
+    return JSONResponse(await archive_check.files_page(folder, finding, page, sort=sort, desc=bool(desc),
+                                                       texts=await user_actions.texts(SECTION)))
 
 
 @router.get("/export.csv")
 async def archive_export(folder: str = "", finding: str = ""):
-    labels = {f: await user_actions.message(SECTION, f"finding_{f}") for f in archive_check.FINDINGS}
-    head = [await user_actions.message(SECTION, k) for k in
+    texts = await user_actions.texts(SECTION)
+    head = [texts.get(k) or k for k in
             ("col_file", "csv_bytes", "col_finding", "csv_asset", "csv_note", "csv_checked", "csv_deleted")]
 
     async def lines():
@@ -65,8 +68,9 @@ async def archive_export(folder: str = "", finding: str = ""):
         buf.write("﻿")  # Excel reads UTF-8 with it
         out.writerow(head)
         async for r in archive_check.csv_rows(folder, finding):
-            out.writerow([archive_check.relative(r.path), r.size, labels.get(r.finding, r.finding),
-                          r.asset_id or "", r.note or "",
+            note = [archive_known.describe(r.detail, texts), texts.get(f"note_{r.note}") or r.note]
+            out.writerow([archive_check.relative(r.path), r.size, texts.get(f"finding_{r.finding}") or r.finding,
+                          r.asset_id or "", "; ".join(n for n in note if n),
                           r.checked_at.isoformat(sep=" ", timespec="seconds") if r.checked_at else "",
                           r.deleted_at.isoformat(sep=" ", timespec="seconds") if r.deleted_at else ""])
             if buf.tell() > 65536:
@@ -103,6 +107,18 @@ async def archive_delete_start(request: Request):
     return await _start(request, lambda form: archive_check.start_delete(
         form.get("folder") or "", _int(form.get("account")), _int(form.get("expected"), -1),
         bool(form.get("prune"))))
+
+
+@router.post("/take")
+async def archive_take_start(request: Request):
+    """Copy files of the last check that Immich does not hold into an inbox:
+    those in `ids`, or all of one finding."""
+    def starter(form):
+        ids = [_int(i, -1) for i in form.getlist("ids")]
+        return archive_check.start_take(
+            form.get("folder") or "", _int(form.get("account")), form.get("finding") or "", ids or None,
+            _int(form.get("expected"), -1), _int(form.get("inbox"), -1))
+    return await _start(request, starter)
 
 
 @router.post("/cancel")

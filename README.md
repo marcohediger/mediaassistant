@@ -303,6 +303,11 @@ Mount the folder into the container as `/archive`, writable:
   its SHA-1, the checksum Immich keeps of every original, then asks Immich
   (`bulk-upload-check`) whether the account holds that content. The result per
   file: *in Immich*, *only in Immich's trash*, *not in Immich*, *not readable*.
+  What Immich does not hold is looked up in MediaAssistant's own records:
+  *similar shot* (a picture of its own, set aside as a duplicate of one that
+  looks almost the same), *there in another version* (larger or smaller, or
+  with tags written into the file), *still in progress*. The list names the
+  picture that was kept, with a link.
   The name does not matter: two different pictures called `IMG_0001.JPG` are
   never confused, a copy under another name is found. Other files, empty and
   system files, links, Synology folders (`@eaDir`, `#recycle`, …) and folders
@@ -316,12 +321,18 @@ Mount the folder into the container as `/archive`, writable:
   system log. Deleting is permanent: a container bypasses the Synology
   recycle bin, so there should be a backup of Immich.
 
+- **Take into the inbox** copies what is missing, all files with one result or
+  the selected ones, with their folders into an inbox, where they are processed
+  like any other file. They stay in the archive until a new check finds them in
+  Immich. A similar shot or another version taken over this way is not set
+  aside as similar again; exact duplicates still are.
+
 This works because MediaAssistant uploads the files unchanged in sidecar mode
 (tags and description go into a `.xmp` or through the API). In direct mode it
 writes into the file before uploading, so the original has another checksum
-and is reported *not in Immich* — it stays.
+and is reported *there in another version* — it stays.
 
-Checking and deleting start only on the page, behind the login. The
+Checking, deleting and taking over start only on the page, behind the login. The
 diagnostics API only reads: the summary in its report, the stored results
 (with folder names) under `?task=archive`.
 

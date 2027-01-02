@@ -196,6 +196,34 @@ def part_k():
           f"{ts._pairs(cut)}")
 
 
+async def part_k_answers():
+    """The batch question with recorded answers (no AI)."""
+    import content_language
+    lang, real = content_language.get("de-CH"), ts.ask_ai_text
+
+    async def ask(names, answer):
+        async def recorded(_prompt, **_kw):
+            return json.dumps({"keywords": answer}, ensure_ascii=False)
+        ts.ask_ai_text = recorded
+        try:
+            return await ts.foreign_batch(names, lang)
+        except ValueError as exc:
+            return f"ValueError: {exc}"
+        finally:
+            ts.ask_ai_text = real
+
+    got = await ask(["Bar", "Beach", "3. Stock", "Snowman", "2. Floor"],
+                    [["1. Bar", ""], ["2. Beach", "Strand"], ["3. 3. Stock", ""], ["4. Snowman", "4. Schneemann"],
+                     ["5. 2. Floor", "2. Stock"]])
+    check("K-10 the AI repeats the list's number with the name (measured with qwen3.5-9b): still the name",
+          got == {"Beach": "Strand", "Snowman": "Schneemann", "2. Floor": "2. Stock"}, f"{got}")
+    got = await ask(["Bar", "2. Floor"], [["Bar", ""], ["2. Floor", "2. Stock"]])
+    check("K-11 a name that begins with a number itself stays whole", got == {"2. Floor": "2. Stock"}, f"{got}")
+    got = await ask(["Bar", "Beach"], [["Keyword 1", ""], ["Keyword 2", "Strand"]])
+    check("K-12 an answer with none of the names is unusable (asked again in halves), not an empty result",
+          str(got).startswith("ValueError"), f"{got}")
+
+
 async def setup():
     global TAGS_BEFORE, KEEP_BEFORE
     from config import config_manager
@@ -705,6 +733,7 @@ async def main():
     print("=" * 60)
     if "K" in wanted:
         part_k()
+        await part_k_answers()
     try:
         if wanted & set("SARELPD"):
             assets = await setup()
